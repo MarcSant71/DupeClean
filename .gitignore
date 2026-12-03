@@ -61,3 +61,6 @@ desktop.ini
 
 # Local unit tests (not tracked in Git)
 tests/
+# Antigravity local customizations
+.agents/
+.agent/
