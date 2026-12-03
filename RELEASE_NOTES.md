@@ -1,5 +1,11 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.8.1
+- **Accurate In-App Help (`help_dialog.py`):** The Help window now describes the current engine — hybrid DINOv2-ViT-S/14 + YCbCr DCT embeddings, the real 4-stage (Duplicate Files) and 5-stage (images/videos) pipelines, NVDEC/CPU timestamp-accurate video sampling with rotation, letterbox crop and per-video watchdog, the HEIC thumbnail fast path, per-drive thread limits, 2 MB hash buffers — and measured first-scan throughput (~350+ images/s, ~8–10 videos/s on an RTX GPU) instead of outdated figures.
+- **Stable PyTorch Runtime:** The portable package is now built on the stable PyTorch 2.11.0 (CUDA 12.8) release instead of a nightly build, and no longer bundles the unused `torchvision` library. Requires NVIDIA driver 570 or newer (RTX 50 Series included).
+- **Documentation:** README and `requirements.txt` updated for Python 3.10+, stable CUDA 12.8 / 13.0 PyTorch install commands, build prerequisites (7-Zip) and the optional `scripts/validation` video-matching benchmark.
+- No changes to scanning results or caches: upgrading from v1.8.0 keeps all cached signatures.
+
 ### What's New in v1.8.0
 > **Upgrade note:** similar-video signatures changed (rotation, MKV, letterbox fixes), so the video cache is rebuilt once: **the first Similar Videos scan after upgrading re-processes every video**. Exact-duplicate and image caches and all settings are kept.
 
