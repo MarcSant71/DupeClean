@@ -465,8 +465,9 @@ class HelpDialog(QDialog):
             visual nuance and missing resized, cropped, or re-compressed duplicates.
         </p>
         <p>
-            <b>DupeClean compares continuous 2D DCT embeddings (768-D for images / 3840-D for videos) via dense 
-            all-against-all (<i>N &times; N</i>) matrix multiplication, delivering superior visual matching quality.</b> 
+            <b>DupeClean compares hybrid visual embeddings &mdash; DINOv2-ViT-S/14 neural features plus YCbCr 2D DCT
+            structure (768-D for images / 3,840-D for videos) &mdash; via dense all-against-all (<i>N &times; N</i>) matrix
+            multiplication, delivering superior visual matching quality.</b> 
             It runs out of the box on standard CPUs (universal FP32 fallback) so every machine can use all scan modes, 
             while <b>an NVIDIA RTX GPU is recommended for superior performance</b> on massive photo and video collections.
         </p>
@@ -487,12 +488,12 @@ class HelpDialog(QDialog):
                 <tr>
                     <td><b>Similarity Intelligence</b></td>
                     <td>Coarse binary pHash / low-res pixel gradients</td>
-                    <td><b>Continuous 2D DCT Embeddings (768-D / 3840-D)</b> with spectral whitening</td>
+                    <td><b>Hybrid DINOv2 + YCbCr DCT Embeddings (768-D / 3,840-D)</b>, robust to resizes, crops, re-encodes and rotation</td>
                 </tr>
                 <tr>
                     <td><b>Throughput & Speed</b></td>
                     <td>~20&ndash;50 items/second</td>
-                    <td><b>600+ images/s</b> &amp; <b>150+ videos/s</b> on RTX GPUs (RTX recommended for best speed)</td>
+                    <td><b>~350+ images/s</b> &amp; <b>~8&ndash;10 videos/s</b> on a first (uncached) scan with an RTX GPU; rescans are served from the SQLite cache in seconds</td>
                 </tr>
                 <tr>
                     <td><b>Duplicate Grouping</b></td>
@@ -543,7 +544,7 @@ class HelpDialog(QDialog):
         </p>
 
         <div class="card">
-            <h3>Stage 1/3: Scanning Folders (Discovery & Metadata Enumeration)</h3>
+            <h3>Stage 1/4: Scanning Folders (Discovery & Metadata Enumeration)</h3>
             <p>
                 <b>What happens:</b> Recursively crawls target folders, indexes paths, isolates user-defined 
                 <b>Reference Folders</b> (<code>Ref</code>), and extracts metadata (file size, timestamps, container extensions).
@@ -555,7 +556,7 @@ class HelpDialog(QDialog):
         </div>
 
         <div class="card">
-            <h3>Stage 2/3: Calculating Partial Hashes (Fast Sieve)</h3>
+            <h3>Stage 2/4: Calculating Partial Hashes (Fast Sieve)</h3>
             <p>
                 <b>What happens:</b> Small/medium files (<b>&le; 256 KB</b>) are hashed in a single read pass without ever needing Stage 3. 
                 Larger files sharing identical sizes read only <b>8 KB (4 KB head + 4 KB tail)</b>, consulting the persistent local SQLite WAL cache.
@@ -567,19 +568,19 @@ class HelpDialog(QDialog):
         </div>
 
         <div class="card">
-            <h3>Stage 3/3: Calculating Full Hashes (Deep Verification)</h3>
+            <h3>Stage 3/4: Calculating Full Hashes (Deep Verification)</h3>
             <p>
                 <b>What happens:</b> For larger candidates (&gt; 256 KB) passing the 8 KB sieve, DupeClean reads file data in 
-                <b>512 KB parallel streaming blocks</b> and computes high-speed <code>xxHash64</code> digests.
+                <b>2 MB parallel streaming blocks</b> and computes high-speed <code>xxHash64</code> digests.
             </p>
             <p>
                 <b>Hardware Scaling:</b> Maximizes sequential storage read throughput (up to NVMe limits) using pre-allocated 
-                <code>512 KB</code> streaming buffers (<code>buffering=0</code> with <code>readinto</code>, avoiding Python buffer overhead and chunk allocations) across <b>4 to 32 concurrent worker threads</b> scaled dynamically to your CPU core count.
+                <code>2 MB</code> streaming buffers (<code>buffering=0</code> with <code>readinto</code>, avoiding Python buffer overhead and chunk allocations), with concurrency tuned <b>per drive and storage type</b>: up to 16 threads (partial hashes) / 8 threads (full hashes) on SSD/NVMe, up to 12 / 6 on iSCSI/network storage, and 4 / 2 on mechanical HDDs.
             </p>
         </div>
 
         <div class="card">
-            <h3>Result Phase: Loading Results & Group Mounting</h3>
+            <h3>Stage 4/4: Loading Results & Group Mounting</h3>
             <p>
                 <b>What happens:</b> Instantaneous $O(1)$ in-memory hash table grouping. Matching hashes are bundled into 
                 duplicate clusters and mounted into the interactive results grid with zero UI freezes.
@@ -606,19 +607,19 @@ class HelpDialog(QDialog):
         </div>
         <div class="callout">
             <b>Why is my Disk read speed at 100% (~1–3+ GB/s) during Duplicate Files Stage 3?</b><br>
-            To guarantee with 100% mathematical certainty that two files are identical bit-for-bit, their raw bytes must be streamed from physical storage into memory. DupeClean uses multi-threaded 512 KB streaming buffers (<code>buffering=0</code> + <code>readinto</code>) to keep your drive reading at full sequential speed so this phase finishes as fast as possible.
+            To guarantee with 100% mathematical certainty that two files are identical bit-for-bit, their raw bytes must be streamed from physical storage into memory. DupeClean uses multi-threaded 2 MB streaming buffers (<code>buffering=0</code> + <code>readinto</code>) to keep your drive reading at full sequential speed so this phase finishes as fast as possible.
         </div>
         <div class="callout">
             <b>Why does my RTX GPU stay near 0% in Task Manager during Stage 2 & 3 of Image/Video scans?</b><br>
-            During Stage 2, CPU workers decode images and extract video keyframes from disk. Once a batch is ready (<b>256&ndash;1,024 images</b> depending on VRAM, or <b>128 videos</b>), the RTX GPU processes it in <b>fractions of a millisecond</b> (&lt;0.5 ms) and immediately waits for the next disk/CPU batch. Because the GPU compute finishes so quickly, Windows Task Manager's 1-second average sampler shows near 0% until the all-to-all mass matrix multiplication in Stage 3 begins.
+            During signature extraction (Stage 3 of 5), CPU workers decode images and video frames from disk. Once a batch is ready (<b>64&ndash;256 images</b> or <b>12&ndash;51 videos</b> depending on VRAM), the RTX GPU computes its embeddings in milliseconds and immediately waits for the next disk/CPU batch. Because the GPU compute finishes so quickly, Windows Task Manager's 1-second average sampler shows low usage until the all-to-all matrix matching in Stage 4 begins. (Video decoding itself uses the GPU's separate NVDEC video engine, shown as "Video Decode" in Task Manager.)
         </div>
         <div class="callout">
             <b>How does DupeClean adapt to different CPUs (e.g., 4-core laptops vs. Core i9 / Ryzen 9)?</b><br>
-            Worker allocation scales dynamically from <code>os.cpu_count()</code>: Exact Hashing and Image Decoding allocate between <b>4 and 32 threads</b> matching your CPU threads, while Video Keyframe Extraction caps parallel sub-processes at <b>50% of logical cores (4 to 16 processes)</b> so Windows, background audio, and the UI remain completely responsive.
+            Worker allocation scales with <code>os.cpu_count()</code> and each drive's storage type: Exact Hashing uses up to <b>16 threads per SSD/NVMe</b> (4 per mechanical HDD), Image Decoding up to <b>16 threads per SSD</b> (6 per HDD), and Video Decoding runs in isolated worker processes &mdash; <b>6, 8 or 12</b> on RTX GPUs (by VRAM tier) or <b>2 to 12</b> (about half of the logical cores) on CPU &mdash; so Windows and the UI remain responsive.
         </div>
         <div class="callout">
             <b>Can DupeClean scan photos and videos without an NVIDIA RTX GPU?</b><br>
-            Yes! DupeClean automatically runs in universal <b>CPU Mode (NO GPU)</b> using AVX-accelerated FP32 PyTorch tensors, preserving the exact same continuous 768-D / 3840-D DCT embeddings and SQLite cache format. However, <b>an NVIDIA RTX GPU (Compute Capability 8.6+) is strongly recommended for superior performance</b> on large libraries.
+            Yes! DupeClean automatically runs in universal <b>CPU Mode (NO GPU)</b> using AVX-accelerated FP32 PyTorch tensors, preserving the same hybrid 768-D / 3,840-D embeddings and SQLite cache format (video signatures are identical on CPU and GPU; image signatures differ only by negligible FP16/FP32 rounding). However, <b>an NVIDIA RTX GPU (Compute Capability 8.6+) is strongly recommended for superior performance</b> on large libraries.
         </div>
         <div class="callout">
             <b>Does it automatically optimize for different RTX GPUs (RTX 3070 vs. 3090 vs. 5090)?</b><br>
@@ -648,9 +649,9 @@ class HelpDialog(QDialog):
             <h3 style="margin-top:0px; color:#38bdf8;">🖼️ Similar Images (Visual Perceptual Matching)</h3>
             <ul>
                 <li><b>Target:</b> Photos, burst shots, resized images, recompressed JPEGs, wallpapers, and converted graphic formats.</li>
-                <li><b>Algorithm:</b> Continuous <b>768-D 2D DCT embeddings</b> compared via dense all-against-all (<i>N &times; N</i>) matrix multiplication (PyTorch CUDA FP16 or CPU FP32 fallback) for superior visual precision.</li>
-                <li><b>Similarity Slider:</b> Configurable threshold from <b>70% to 100%</b>. Detects identical photos even if resized, color-graded, or re-saved as PNG, JPEG, or WEBP.</li>
-                <li><b>Hardware Note:</b> Runs on CPU as a universal fallback; an <b>NVIDIA RTX GPU is recommended for superior performance</b> (600+ photos/second).</li>
+                <li><b>Algorithm:</b> Hybrid <b>768-D embeddings</b> (DINOv2-ViT-S/14 neural features + YCbCr 2D DCT structure) compared via dense all-against-all (<i>N &times; N</i>) matrix multiplication (PyTorch CUDA FP16 or CPU FP32 fallback) for superior visual precision.</li>
+                <li><b>Similarity Slider:</b> Configurable threshold from <b>70% to 100%</b>. Detects identical photos even if resized, color-graded, or re-saved as PNG, JPEG, WEBP or HEIC (HEIC photos are decoded from their embedded thumbnail whenever it is large enough).</li>
+                <li><b>Hardware Note:</b> Runs on CPU as a universal fallback; an <b>NVIDIA RTX GPU is recommended for superior performance</b> (~350+ photos/second on a first scan; cached rescans are near-instant).</li>
             </ul>
         </div>
 
@@ -658,7 +659,8 @@ class HelpDialog(QDialog):
             <h3 style="margin-top:0px; color:#38bdf8;">🎬 Similar Videos (Temporal Keyframe Matching)</h3>
             <ul>
                 <li><b>Target:</b> Duplicate video clips, re-encoded movies, surveillance footage, and alternative resolutions (4K vs 1080p).</li>
-                <li><b>Algorithm:</b> Fast keyframe seek pinpoints 5 distinct temporal timeline frames per video without full decoding, producing continuous <b>3,840-D embeddings</b> matched via dense <i>N &times; N</i> similarity matrices.</li>
+                <li><b>Algorithm:</b> Five timestamp-accurate samples per video (10%&ndash;90% of the timeline), reached by seeking instead of decoding the whole file, decoded on the GPU (NVDEC) or CPU and turned upright using phone rotation metadata, producing hybrid <b>3,840-D embeddings</b> matched via dense <i>N &times; N</i> similarity matrices with an 8% duration tolerance.</li>
+                <li><b>Never Freezes:</b> Each video decodes in an isolated worker with a per-video watchdog; a file whose decoder stops responding is skipped and logged to <code>logs/error.log</code>.</li>
                 <li><b>Mutual Similarity Protection:</b> Guarantees that every video within a cluster directly matches all other videos in that cluster (eliminates false-positive chaining).</li>
                 <li><b>Surveillance & CCTV Ready:</b> Fully supports raw DVR containers (such as Dahua/Hikvision <code>.dav</code> clips) and normalized infrared night-vision footage.</li>
             </ul>
