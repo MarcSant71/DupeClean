@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.7.0)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.8.0)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares continuous 2D DCT embeddings (**768-D** for images / **3,840-D** for videos) via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> Download the pre-built standalone package [**`DupeClean-v1.7.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest), extract with [7-Zip](https://www.7-zip.org/) or WinRAR, and run `DupeClean.exe` directly.
+> Download the pre-built standalone package [**`DupeClean-v1.8.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest), extract with [7-Zip](https://www.7-zip.org/) or WinRAR, and run `DupeClean.exe` directly.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -38,7 +38,7 @@ Most popular deduplicators (Czkawka, dupeGuru, Duplicate Cleaner, etc.) rely on 
 
 * **Universal CPU Fallback + RTX Acceleration:** Continuous 768-D / 3,840-D feature extraction and dense all-against-all (N × N) matrix comparisons run automatically on CPU (FP32) or accelerate onto **NVIDIA RTX Tensor Cores (FP16 CUDA)** when present — an **RTX GPU is recommended for superior performance** on tens or hundreds of thousands of files.
 * **Parallel Multi-Process Extraction:** Multi-threaded image decoding feeds the GPU, while temporal video keyframe extraction pinpoints 5 distinct timeline samples without reading full files.
-* **Reference Folder Protection (`Ref`):** Designate any master/backup folder as a **Reference**. DupeClean matches duplicate files against it, while ensuring reference files are strictly locked and never marked for deletion.
+* **Reference Folder Protection (`Ref`):** Designate any master/backup folder as a **Reference**. DupeClean matches duplicate files against it, while ensuring reference files are strictly locked and never marked for deletion. Duplicates that exist only *inside* a reference folder are not listed (uncheck `Ref` to review them), and directory junctions/symlinks are never followed so a file is never counted or listed twice.
 * **Modern Ergonomics & Usability:**
   * Clean, native Dark Theme (KISS principle).
   * Drag & Drop folder support from Windows Explorer.
@@ -172,12 +172,14 @@ Traditional deduplicators are lightweight single-binary executables because they
 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
-1. Download [**`DupeClean-v1.7.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest) from the latest release.
+1. Download [**`DupeClean-v1.8.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest) from the latest release.
 2. Extract the archive using [7-Zip](https://www.7-zip.org/) or WinRAR.
 3. Launch **`DupeClean.exe`** directly. Everything (Python runtime, CUDA 12 libraries, and GPU models) is pre-bundled and runs out of the box.
 
 > [!NOTE]
 > **Persistent Cache (`Clear Cache`):** DupeClean stores computed file hashes and visual embeddings in `data/database.sqlite` so repeated scans run much faster. Use **Clear Cache** in the bottom-left sidebar to free cache disk space or force a full recomputation — your saved folder lists and preferences are always preserved. *(Note: the next scan after clearing will be slower until the cache is rebuilt).*
+>
+> **Diagnostic Logs (`logs/`):** Genuine per-file read, hash, or decode failures that remain unreadable after automatic recovery/CPU fallbacks are recorded lazily in `logs/error.log` (`YYYY-MM-DD HH:MM:SS - <path> - <error>`, rotated at 5 MB) with a completion notice on the status bar, while unexpected critical application faults are logged separately in `logs/crash.log`.
 
 ---
 

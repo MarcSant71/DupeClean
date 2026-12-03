@@ -1,5 +1,23 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.8.0
+> **Upgrade note:** similar-video signatures changed (rotation, MKV, letterbox fixes), so the video cache is rebuilt once: **the first Similar Videos scan after upgrading re-processes every video**. Exact-duplicate and image caches and all settings are kept.
+
+- **Video Scans Can No Longer Freeze (`_video_worker.py`, `hasher_video.py`):**
+  - Fixed the root cause of video decodes that hung forever with 0% CPU on some HEVC phone/drone videos: PyAV's Python log callback (installed by `av.logging.set_level(PANIC)`) deadlocked FFmpeg's decoder threads when a frame-threaded codec context was freed. FFmpeg logs now stay silenced through PyAV's native no-op callback.
+  - Added a per-video watchdog (`VIDEO_TASK_TIMEOUT_S = 120 s`) to the isolated decoder pool and the 1-by-1 CPU quarantine rescue: a decoder that stops responding is killed, only that video is tombstoned and logged to `logs/error.log` ("Decoder hung..."), and all other in-flight videos are re-queued, so a single bad file can never stall a scan.
+- **Video Matching Accuracy: Rotation, MKV and GPU/CPU Parity (`_video_worker.py`, `db_schema.py`, `scripts/validation/`):**
+  - Phone videos are now sampled upright using their display-matrix rotation, so originals match exported/shared copies (previously 11 of 48 phone-video groups failed).
+  - GPU decoding now uses NVDEC through FFmpeg's hwaccel on the stream's own decoder instead of a hand-built `*_cuvid` context, fixing HEVC-in-MKV videos that decoded as green garbage and making GPU and CPU signatures identical.
+  - New ground-truth validation set builder and evaluator (`scripts/validation/`): duplicate-pair recall on 383 real-world variants rose from **61% to 79.5%** with zero false pairs (temporal offsets remain a known limitation of the 5-sample signature).
+- **Robust Letterbox Detection & Video Cache Refresh (`_video_worker.py`, `db_schema.py`):**
+  - Letterbox/pillarbox detection now requires bars to be dark **and** uniform, so dark textured content (night scenes, logos on black, dark menus) is no longer cropped away and tiny decoder/scaler differences no longer change the crop.
+  - Bumped SQLite schema to `v6` (`_migrate_4_to_5`, `_migrate_5_to_6`), invalidating only `cache_videos`. **Videos are re-processed once on the first scan after upgrading**; `cache_exact`, `cache_images` and `app_settings` are preserved.
+- **Faster HEIC Photo Scans (`hasher_image.py`):**
+  - Decodes the embedded HEIC thumbnail (iPhone: 512 px) instead of the full HEVC image grid whenever it still covers the model input, falling back to a full decode otherwise. Real 9,055-photo library (51% HEIC): **142 s → 24 s (5.8x)**.
+- **Large Libraries on 8–12 GB GPUs (`matcher.py`):**
+  - When embeddings exceed free VRAM, similarity matching now streams 2D tiles to the GPU (pinned double buffers + copy stream) instead of falling back to an O(N²) CPU computation: 1M images on a simulated 8 GB GPU **19 min → 15 s**. Bounded tile sizes also speed up VRAM-resident matching (1M images: 11.0 s → 9.3 s) with identical groups.
+
 ### What's New in v1.7.0
 - **Hybrid DINOv2-ViT-S/14 + YCbCr 2D DCT Visual Engine & Native HEIC Support (`neural_backbone.py`, `models/dinov2_vits14_fp16.pt`, `hasher_image.py`, `preview_panel.py`):**
   - Replaced pure low-frequency DCT embeddings with a self-contained offline hybrid **768-D** representation (**384-D DINOv2-ViT-S/14** semantic features via PyTorch `scaled_dot_product_attention` + **384-D YCbCr 2D DCT** structural texture), delivering vastly higher precision across crops, resizes, color edits, and re-encodings without external weights downloads.
@@ -14,9 +32,9 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
   - Made Stage 2 strictly L1-only with lightweight RAM L2/L3 index preloading, resolving moved/renamed files (`os.fstat`) and duplicate 8 KB signatures (`O_RANDOM`) inline inside Stage 3 while preserving full sequential read-ahead on first copies.
   - Added storage-tier classification (`get_storage_kind`: SSD/NVMe vs iSCSI vs HDD vs SMB network), SSD-first processing order, and per-drive concurrency semaphores across Exact, Image, and Video pipelines.
   - Upgraded Stage 4 matching (`cluster_by_similarity`) with O(N) GPU 128-bit exact-embedding collapse, single-pass upper-triangular sparse GEMM, and automatic promotion of spilled CPU FP16 embeddings back to CUDA when free VRAM permits.
-- **Live Throughput Telemetry & Unified Diagnostic Logs (`main_window.py`, `help_dialog.py`, `conversion_logger.py`, `crash_logger.py`, `README.md`):**
+- **Live Throughput Telemetry & Unified Diagnostic Logs (`main_window.py`, `help_dialog.py`, `error_logger.py`, `crash_logger.py`, `README.md`):**
   - Added a 4-second sliding-window ` ~ X items/s` rate indicator on Stage 1–3 progress lines and documented storage-tier expectations in the in-app Help FAQ and `README.md`.
-  - Added lazy-created `logs/conversion.log` (5 MB rotation) and unified `logs/crash.log` using the clean `YYYY-MM-DD HH:MM:SS - <path> - <error>` format.
+  - Added lazy-created `logs/error.log` (5 MB rotation) for file read/hash/decode errors and unified `logs/crash.log` using the clean `YYYY-MM-DD HH:MM:SS - <path> - <error>` format.
 
 ### What's New in v1.6.1
 - **Frozen Executable Multiprocessing Fix (`main.py`, `main_window.py`):**
