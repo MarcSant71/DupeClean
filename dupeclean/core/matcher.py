@@ -49,6 +49,160 @@ _BMM_CLIQUE_MAX_K = 96
 # Max undirected edges cached from Pass 1 for zero-GEMM Pass 2 (~40 MB RAM at 2M edges).
 # Ultra-dense degenerate datasets exceeding this budget fall back seamlessly to Pass-2 batched GEMM.
 _SPARSE_EDGE_BUDGET = 2_000_000
+# Embeddings are promoted to VRAM only when they fit in this fraction of free VRAM; otherwise they stay
+# in CPU RAM and column tiles are streamed to the GPU (never falling back to an O(N^2) CPU GEMM).
+_PROMOTE_VRAM_FRACTION = 0.45
+# Max bytes per row-chunk when hashing embeddings for exact-collapse (bounds the int64 expansion).
+_COLLAPSE_HASH_CHUNK_BYTES = 256 * 1024 * 1024
+
+
+def _resolve_compute_device(embeddings: torch.Tensor) -> Tuple[torch.device, torch.dtype, torch.Tensor]:
+    """
+    Choose where the similarity GEMMs run, independent of where the embeddings are stored:
+    - Embeddings already on CUDA: compute there.
+    - Embeddings spilled to CPU RAM with an RTX GPU present: promote to VRAM if they fit, otherwise
+      keep them in RAM and STREAM tiles to the GPU (Tensor Cores instead of an O(N^2) CPU GEMM).
+    - No compatible GPU: compute on CPU in FP32.
+    Returns (compute_device, compute_dtype, embeddings_storage).
+    """
+    if embeddings.device.type == "cuda":
+        return embeddings.device, embeddings.dtype, embeddings
+
+    from dupeclean.core.hardware import get_compute_device
+    c_dev, c_dtype = get_compute_device()
+    if c_dev == "cuda":
+        cuda_dev = torch.device("cuda", 0)
+        try:
+            free_vram, _ = torch.cuda.mem_get_info(0)
+            if embeddings.numel() * 2 <= int(free_vram * _PROMOTE_VRAM_FRACTION):
+                return cuda_dev, c_dtype, embeddings.to(device=cuda_dev, dtype=c_dtype)
+            return cuda_dev, c_dtype, embeddings
+        except Exception:
+            pass
+
+    if embeddings.dtype == torch.float16:
+        embeddings = embeddings.float()
+    return torch.device("cpu"), embeddings.dtype, embeddings
+
+
+def _gather_rows(
+    embeddings: torch.Tensor,
+    indices,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Gather rows from the storage tensor (CPU or GPU) and deliver them on the compute device/dtype."""
+    if not torch.is_tensor(indices):
+        indices = torch.as_tensor(indices, dtype=torch.int64)
+    rows = embeddings.index_select(0, indices.to(device=embeddings.device, dtype=torch.int64))
+    return rows.to(device=device, dtype=dtype, non_blocking=(rows.device.type == "cpu" and device.type == "cuda"))
+
+
+def _plan_tiles(
+    n: int,
+    compute_device: torch.device,
+    streamed: bool,
+    target_chunk_bytes: int,
+    elem_bytes: int,
+) -> Tuple[int, int]:
+    """
+    Return (row_block, col_tile) for 2D-tiled GEMMs. Each [row_block x col_tile] similarity tile stays
+    within target_chunk_bytes, so VRAM use no longer scales with N (old 1D chunks shrank to 64 rows
+    on multi-million libraries). Streamed (CPU-resident) embeddings use taller row blocks so each
+    column tile crossing PCIe is reused by more rows.
+    """
+    if compute_device.type == "cpu":
+        rows = 1024
+    else:
+        rows = 8192 if streamed else 4096
+    rows = max(1, min(rows, n))
+    cols = max(rows, int(target_chunk_bytes // max(1, rows * elem_bytes)))
+    return rows, min(cols, max(1, n))
+
+
+class _TileSource:
+    """
+    Deliver contiguous row ranges of an embedding matrix (optionally through an index map) on the
+    compute device. When the storage is CPU RAM and compute is CUDA, tiles go through two reusable
+    pinned staging buffers and a dedicated copy stream, prefetching the next tile while the current
+    one is being multiplied.
+    """
+
+    def __init__(
+        self,
+        src: torch.Tensor,
+        device: torch.device,
+        dtype: torch.dtype,
+        max_rows: int,
+        index: Optional[torch.Tensor] = None,
+    ):
+        self.src = src
+        self.device = device
+        self.dtype = dtype
+        self.index = index.to(device=src.device) if index is not None else None
+        self.streamed = src.device.type != device.type
+        self._pinned = self.streamed and device.type == "cuda"
+        if self._pinned:
+            dim = src.shape[1]
+            rows = max(1, int(max_rows))
+            self._bufs = [torch.empty((rows, dim), dtype=dtype).pin_memory() for _ in range(2)]
+            self._buf_events: List[Optional[torch.cuda.Event]] = [None, None]
+            self._slot = 0
+            self._copy_stream = torch.cuda.Stream(device=device)
+
+    def __len__(self) -> int:
+        return int(self.index.numel()) if self.index is not None else int(self.src.shape[0])
+
+    def _host_slice(self, j0: int, j1: int) -> torch.Tensor:
+        if self.index is None:
+            return self.src[j0:j1]
+        return self.src.index_select(0, self.index[j0:j1])
+
+    def _issue(self, j0: int, j1: int):
+        if not self.streamed:
+            tile = self._host_slice(j0, j1)
+            return tile if tile.dtype == self.dtype else tile.to(dtype=self.dtype)
+        if not self._pinned:
+            return self._host_slice(j0, j1).to(device=self.device, dtype=self.dtype)
+
+        slot = self._slot
+        self._slot ^= 1
+        prev_ev = self._buf_events[slot]
+        if prev_ev is not None:
+            prev_ev.synchronize()  # Previous H2D from this pinned buffer must finish before overwrite
+        buf = self._bufs[slot][: j1 - j0]
+        buf.copy_(self._host_slice(j0, j1))
+        with torch.cuda.stream(self._copy_stream):
+            dst = buf.to(device=self.device, non_blocking=True)
+            ev = torch.cuda.Event()
+            ev.record(self._copy_stream)
+        self._buf_events[slot] = ev
+        return dst, ev
+
+    def _ready(self, handle) -> torch.Tensor:
+        if not self._pinned:
+            return handle
+        dst, ev = handle
+        cur = torch.cuda.current_stream(self.device)
+        cur.wait_event(ev)
+        dst.record_stream(cur)
+        return dst
+
+    def fetch(self, j0: int, j1: int) -> torch.Tensor:
+        """Fetch one range synchronously (ready to use on the compute stream)."""
+        return self._ready(self._issue(j0, j1))
+
+    def iter_tiles(self, ranges: List[Tuple[int, int]]):
+        """Yield (j0, j1, tile) issuing the NEXT tile's host->device copy before handing out the current one."""
+        if not ranges:
+            return
+        cur_rng = ranges[0]
+        cur = self._issue(*cur_rng)
+        for nxt_rng in ranges[1:]:
+            nxt = self._issue(*nxt_rng)
+            yield cur_rng[0], cur_rng[1], self._ready(cur)
+            cur_rng, cur = nxt_rng, nxt
+        yield cur_rng[0], cur_rng[1], self._ready(cur)
 
 
 def _resolve_clique_from_precomputed(
@@ -107,6 +261,8 @@ def _precompute_batch_bmm_matrices(
     cands_by_row: List[List[int]],
     embeddings: torch.Tensor,
     similarity_threshold: float,
+    device: Optional[torch.device] = None,
+    compute_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
     """Pre-compute in batch via Tensor Core BMM all KxK matrices (3 <= K <= _BMM_CLIQUE_MAX_K) for the batch."""
     buckets: Tuple[List[int], List[int]] = ([], [])
@@ -119,7 +275,8 @@ def _precompute_batch_bmm_matrices(
 
     pre_adj: Dict[int, np.ndarray] = {}
     pre_sims: Dict[int, np.ndarray] = {}
-    device = embeddings.device
+    device = device if device is not None else embeddings.device
+    compute_dtype = compute_dtype if compute_dtype is not None else embeddings.dtype
 
     for b_list in buckets:
         if not b_list:
@@ -133,8 +290,8 @@ def _precompute_batch_bmm_matrices(
                 cl = cands_by_row[b]
                 pad_np[slot, :len(cl)] = cl
 
-            pad_t = torch.from_numpy(pad_np).to(device)
-            pad_embs = embeddings[pad_t]
+            flat_embs = _gather_rows(embeddings, torch.from_numpy(pad_np.reshape(-1)), device, compute_dtype)
+            pad_embs = flat_embs.reshape(len(chunk_b), k_max, flat_embs.shape[1])
             sims_t = torch.bmm(pad_embs, pad_embs.transpose(1, 2))
             adj_np = (sims_t >= similarity_threshold).cpu().numpy()
             sims_np = sims_t.cpu().numpy()
@@ -152,6 +309,8 @@ def _resolve_multi_member_clique(
     idx_val: int,
     embeddings: torch.Tensor,
     similarity_threshold: float,
+    device: Optional[torch.device] = None,
+    compute_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[List[int], float]:
     """Extract on GPU the maximal cohesive subgroup (Complete Linkage) containing leader idx_val."""
     ordered = list(cands)
@@ -160,9 +319,11 @@ def _resolve_multi_member_clique(
         if pos_leader != 0:
             ordered[0], ordered[pos_leader] = ordered[pos_leader], ordered[0]
 
+    device = device if device is not None else embeddings.device
+    compute_dtype = compute_dtype if compute_dtype is not None else embeddings.dtype
     k_members = len(ordered)
-    cand_t = torch.tensor(ordered, dtype=torch.int64, device=embeddings.device)
-    cand_embs = embeddings[cand_t]
+    cand_t = torch.tensor(ordered, dtype=torch.int64, device=device)
+    cand_embs = _gather_rows(embeddings, ordered, device, compute_dtype)
     cand_sims = torch.matmul(cand_embs, cand_embs.t())
 
     if (cand_sims.min(dim=1).values >= similarity_threshold).all():
@@ -220,17 +381,29 @@ def _collapse_exact_embeddings(
     if elem_size not in (2, 4):
         return None
 
+    # Hash on the GPU when available, even if the embeddings were spilled to CPU RAM
     device = embeddings.device
-    canon = embeddings + 0.0  # Canonicalize -0.0 -> +0.0 for exact bitwise hashing
-    raw = canon.view(torch.int16 if elem_size == 2 else torch.int32).to(torch.int64)
+    if device.type == "cpu":
+        from dupeclean.core.hardware import get_compute_device
+        if get_compute_device()[0] == "cuda":
+            device = torch.device("cuda", 0)
+    int_view = torch.int16 if elem_size == 2 else torch.int32
 
     rng = np.random.default_rng(0x5EED1234)
     w_np = rng.integers(1, (1 << 62) - 1, size=(dim, 2), dtype=np.int64)
     w_t = torch.from_numpy(w_np).to(device)
-    # 128-bit universal polynomial hash computed in a single GPU pass
-    h0 = (raw * w_t[:, 0]).sum(dim=1)
-    h1 = (raw * w_t[:, 1]).sum(dim=1)
-    hashes_cpu = torch.stack((h0, h1), dim=1).cpu().numpy()
+    # 128-bit universal polynomial hash, computed in row chunks so the int64 expansion
+    # (4x the FP16 matrix) never has to fit in RAM/VRAM all at once
+    rows_per_chunk = max(1, _COLLAPSE_HASH_CHUNK_BYTES // max(1, dim * 8 * 3))
+    hashes_cpu = np.empty((n, 2), dtype=np.int64)
+    for c0 in range(0, n, rows_per_chunk):
+        c1 = min(n, c0 + rows_per_chunk)
+        canon = embeddings[c0:c1].to(device=device) + 0.0  # Canonicalize -0.0 -> +0.0 for exact bitwise hashing
+        raw = canon.view(int_view).to(torch.int64)
+        h0 = (raw * w_t[:, 0]).sum(dim=1)
+        h1 = (raw * w_t[:, 1]).sum(dim=1)
+        hashes_cpu[c0:c1] = torch.stack((h0, h1), dim=1).cpu().numpy()
+        del canon, raw, h0, h1
 
     use_dur = (mode == ScanMode.VIDEOS)
     key_to_bucket: Dict[Tuple, int] = {}
@@ -272,9 +445,13 @@ def _collapse_exact_embeddings(
                 check_bidx.append(b_idx)
 
     if check_mems:
-        reps_t = torch.tensor(check_reps, dtype=torch.int64, device=device)
-        mems_t = torch.tensor(check_mems, dtype=torch.int64, device=device)
-        eq_mask = (canon[reps_t] == canon[mems_t]).all(dim=1).cpu().tolist()
+        eq_mask: List[bool] = []
+        pair_chunk = max(1, rows_per_chunk)
+        for p0 in range(0, len(check_mems), pair_chunk):
+            p1 = min(len(check_mems), p0 + pair_chunk)
+            a = _gather_rows(embeddings, check_reps[p0:p1], device, embeddings.dtype)
+            b = _gather_rows(embeddings, check_mems[p0:p1], device, embeddings.dtype)
+            eq_mask.extend((a == b).all(dim=1).cpu().tolist())
         if not all(eq_mask):
             # Split any rare hash collision into its own singleton bucket
             mismatched_by_b: Dict[int, Set[int]] = {}
@@ -336,6 +513,8 @@ def _expand_collapsed_groups(
         else:
             b_t = torch.tensor(grp_b_indices, dtype=torch.int64, device=unique_embs.device)
             sub_embs = unique_embs[b_t]
+            if sub_embs.device.type == "cpu" and sub_embs.dtype == torch.float16:
+                sub_embs = sub_embs.float()
             sim_mat = torch.matmul(sub_embs, sub_embs.t()).float().cpu().numpy()
             w_arr = np.asarray(weights, dtype=np.float64)
             # Off-diagonal inter-bucket sum + intra-bucket identical pairs (similarity = 1.0)
@@ -406,17 +585,9 @@ def cluster_by_similarity(
                 unique_recs = [records[idx] for idx in rep_indices]
                 weights = [len(b) for b in buckets]
                 # If Stage 3 spilled raw embeddings to CPU FP16 RAM to protect 8-12 GB VRAM,
-                # check if the collapsed unique matrix now fits on CUDA for full Tensor Core GEMM!
-                if unique_embs.device.type == "cpu":
-                    from dupeclean.core.hardware import get_compute_device
-                    c_dev, c_dtype = get_compute_device()
-                    if c_dev == "cuda":
-                        try:
-                            free_vram, _ = torch.cuda.mem_get_info(0)
-                            if unique_embs.numel() * 2 <= int(free_vram * 0.45):
-                                unique_embs = unique_embs.to(device="cuda", dtype=c_dtype)
-                        except Exception:
-                            pass
+                # the collapsed unique matrix may now fit on CUDA for full Tensor Core GEMM
+                # (otherwise the recursive call streams it to the GPU in tiles).
+                _, _, unique_embs = _resolve_compute_device(unique_embs)
                 rep_groups = cluster_by_similarity(
                     records=unique_recs,
                     embeddings=unique_embs,
@@ -439,36 +610,24 @@ def cluster_by_similarity(
                     )
                 return expanded
 
-        # Ensure spilled CPU FP16 embeddings either promote to CUDA (if fitting) or cast to FP32 for CPU matmul
-        if embeddings.device.type == "cpu" and embeddings.dtype == torch.float16:
-            from dupeclean.core.hardware import get_compute_device
-            c_dev, c_dtype = get_compute_device()
-            promoted = False
-            if c_dev == "cuda":
-                try:
-                    free_vram, _ = torch.cuda.mem_get_info(0)
-                    if embeddings.numel() * 2 <= int(free_vram * 0.45):
-                        embeddings = embeddings.to(device="cuda", dtype=c_dtype)
-                        device = embeddings.device
-                        promoted = True
-                except Exception:
-                    pass
-            if not promoted:
-                embeddings = embeddings.float()
+        # Resolve compute device: promote spilled CPU FP16 embeddings to CUDA if they fit, otherwise keep
+        # them in RAM and stream tiles to the GPU; pure-CPU systems compute in FP32.
+        device, compute_dtype, embeddings = _resolve_compute_device(embeddings)
+        streamed = embeddings.device.type != device.type
+
         # 1. Duration vector for GPU video filtering
         durations = None
         if mode == ScanMode.VIDEOS:
             dur_vals = [getattr(r, "duration", None) or 0.0 for r in records]
             durations = torch.tensor(dur_vals, device=device, dtype=torch.float32)
 
-        # 2. Upper-triangular connectivity & sparse edge extraction (GEMM) on GPU/CPU
+        # 2. Upper-triangular connectivity & sparse edge extraction (2D-tiled GEMM) on GPU/CPU
         from dupeclean.core.hardware import get_optimal_gpu_budgets
         budgets = get_optimal_gpu_budgets()
         target_chunk_bytes = budgets.get("target_chunk_bytes", 256 * 1024 * 1024)
-        elem_bytes = max(2, embeddings.element_size())
-        max_chunk = 1024 if device.type == "cpu" else 4096
-        chunk_size = max(64, min(max_chunk, int(target_chunk_bytes / (n * elem_bytes))))
-        emb_t = embeddings.t().contiguous()
+        elem_bytes = max(2, torch.empty((), dtype=compute_dtype).element_size())
+        row_block, col_tile = _plan_tiles(n, device, streamed, target_chunk_bytes, elem_bytes)
+        tile_src = _TileSource(embeddings, device, compute_dtype, max_rows=max(row_block, col_tile))
 
         degrees = torch.zeros(n, dtype=torch.int32, device=device)
         w_tensor = (
@@ -486,24 +645,29 @@ def cluster_by_similarity(
 
         last_progress_time = 0.0
 
-        for i in range(0, n, chunk_size):
+        for i in range(0, n, row_block):
             if stop_check and stop_check():
                 return []
-            end_i = min(i + chunk_size, n)
-            rows_in_chunk = end_i - i
-            chunk = embeddings[i:end_i]
+            end_i = min(i + row_block, n)
+            row_embs = tile_src.fetch(i, end_i)
+            # Upper-triangular GEMM: only columns [i .. n-1] (half the FLOPs), split into bounded column tiles
+            col_ranges = [(j, min(j + col_tile, n)) for j in range(i, n, col_tile)]
 
-            # Upper-triangular GEMM: only compute columns [i .. n-1] (cuts FLOPs & VRAM bandwidth in half!)
-            sim_block = torch.matmul(chunk, emb_t[:, i:])
-            mask = sim_block >= similarity_threshold
+            for j0, j1, col_embs in tile_src.iter_tiles(col_ranges):
+                if stop_check and stop_check():
+                    return []
+                sim_block = torch.matmul(row_embs, col_embs.t())
+                mask = sim_block >= similarity_threshold
 
-            # Mask out lower triangle and diagonal within the leading square block [0:rows_in_chunk, 0:rows_in_chunk]
-            mask[:, :rows_in_chunk].triu_(diagonal=1)
+                # Keep only global col > global row (drops diagonal & lower triangle where the tile crosses it)
+                if j0 < end_i:
+                    mask.triu_(diagonal=i - j0 + 1)
 
-            nz_r, nz_c = torch.nonzero(mask, as_tuple=True)
-            if nz_r.numel() > 0:
+                nz_r, nz_c = torch.nonzero(mask, as_tuple=True)
+                if nz_r.numel() == 0:
+                    continue
                 global_r = nz_r + i
-                global_c = nz_c + i
+                global_c = nz_c + j0
 
                 if durations is not None:
                     dur_ok = _filter_pairs_by_duration(global_r, global_c, durations)
@@ -582,6 +746,11 @@ def cluster_by_similarity(
             edge_chunks_u.clear()
             edge_chunks_v.clear()
             edge_chunks_s.clear()
+            # Column tiling emits edges tile by tile; restore global (row, col) order so neighbor lists
+            # (and therefore greedy clique tie-breaking) are identical to an untiled row-major scan.
+            if all_u.size > 1:
+                order = np.lexsort((all_v, all_u))
+                all_u, all_v, all_s = all_u[order], all_v[order], all_s[order]
 
             adj_neighbors: Dict[int, List[int]] = {}
             adj_scores: Dict[int, List[float]] = {}
@@ -637,7 +806,7 @@ def cluster_by_similarity(
                     break
 
                 pre_adj, pre_sims = _precompute_batch_bmm_matrices(
-                    cands_by_row, embeddings, similarity_threshold
+                    cands_by_row, embeddings, similarity_threshold, device, compute_dtype
                 )
 
                 for b, idx_val in enumerate(batch_leaders):
@@ -681,7 +850,7 @@ def cluster_by_similarity(
                             )
                         else:
                             members_list, clamped_sim = _resolve_multi_member_clique(
-                                cands, idx_val, embeddings, similarity_threshold
+                                cands, idx_val, embeddings, similarity_threshold, device, compute_dtype
                             )
                         if len(members_list) > 1:
                             duplicate_groups.append(DuplicateGroup(
@@ -716,8 +885,17 @@ def cluster_by_similarity(
             return duplicate_groups
 
         # 4B. Dense Graph Fallback: batched Cohesive Clique Clustering on GPU Tensor Cores
+        def _make_active_source(act_idx: torch.Tensor) -> _TileSource:
+            # Resident embeddings: gather the active columns once per compaction (as before).
+            # Streamed (CPU RAM) embeddings: gather each column tile on the fly through pinned buffers.
+            if streamed:
+                return _TileSource(embeddings, device, compute_dtype, max_rows=dense_col_tile, index=act_idx)
+            return _TileSource(embeddings[act_idx], device, compute_dtype, max_rows=dense_col_tile)
+
+        # Column tile width so a [512 x tile] similarity block stays within the GEMM budget
+        dense_col_tile = max(1024, int(target_chunk_bytes // (512 * elem_bytes)))
         active_indices = sorted_order
-        active_embs = embeddings[active_indices]
+        active_src = _make_active_source(active_indices)
         active_remaining = total_candidates
 
         pos = 0
@@ -729,7 +907,7 @@ def cluster_by_similarity(
 
             if active_remaining > 2048 and active_remaining <= (active_indices.numel() * 3) // 4:
                 active_indices = torch.nonzero(unassigned).squeeze(1)
-                active_embs = embeddings[active_indices]
+                active_src = _make_active_source(active_indices)
 
             active_count = max(1, active_indices.numel())
             max_batch_rows = max(64, min(512, int(target_chunk_bytes / (active_count * 4))))
@@ -752,24 +930,47 @@ def cluster_by_similarity(
                 break
 
             lead_t = torch.tensor(batch_leaders, dtype=torch.int64, device=device)
-            batch_sims = torch.matmul(embeddings[lead_t], active_embs.t())
-            batch_masks = unassigned[active_indices].unsqueeze(0) & (batch_sims >= similarity_threshold)
+            lead_embs = _gather_rows(embeddings, batch_leaders, device, compute_dtype)
+            active_unassigned = unassigned[active_indices]
+            col_ranges = [(j, min(j + dense_col_tile, active_count)) for j in range(0, active_indices.numel(), dense_col_tile)]
 
-            nz_rows, nz_cols = torch.nonzero(batch_masks, as_tuple=True)
-            nz_rec = active_indices[nz_cols]
-            if durations is not None and nz_rows.numel() > 0:
-                lead_global = lead_t[nz_rows]
-                dur_ok = _filter_pairs_by_duration(lead_global, nz_rec, durations)
-                if not dur_ok.all():
-                    nz_rows = nz_rows[dur_ok]
-                    nz_cols = nz_cols[dur_ok]
-                    nz_rec = nz_rec[dur_ok]
+            part_rows: List[torch.Tensor] = []
+            part_cols: List[torch.Tensor] = []
+            part_recs: List[torch.Tensor] = []
+            part_scores: List[torch.Tensor] = []
+            for j0, j1, col_embs in active_src.iter_tiles(col_ranges):
+                tile_sims = torch.matmul(lead_embs, col_embs.t())
+                tile_mask = active_unassigned[j0:j1].unsqueeze(0) & (tile_sims >= similarity_threshold)
+                t_rows, t_cols = torch.nonzero(tile_mask, as_tuple=True)
+                if t_rows.numel() == 0:
+                    continue
+                t_cols_global = t_cols + j0
+                t_rec = active_indices[t_cols_global]
+                if durations is not None:
+                    dur_ok = _filter_pairs_by_duration(lead_t[t_rows], t_rec, durations)
+                    if not dur_ok.all():
+                        t_rows = t_rows[dur_ok]
+                        t_cols = t_cols[dur_ok]
+                        t_cols_global = t_cols_global[dur_ok]
+                        t_rec = t_rec[dur_ok]
+                part_rows.append(t_rows)
+                part_cols.append(t_cols_global)
+                part_recs.append(t_rec)
+                part_scores.append(tile_sims[t_rows, t_cols])
 
-            nz_scores = batch_sims[nz_rows, nz_cols]
-
-            rows_cpu = nz_rows.cpu().tolist()
-            recs_cpu = nz_rec.cpu().tolist()
-            scores_cpu = nz_scores.cpu().tolist()
+            if part_rows:
+                nz_rows = torch.cat(part_rows)
+                nz_rec = torch.cat(part_recs)
+                nz_scores = torch.cat(part_scores)
+                if len(part_rows) > 1:
+                    # Restore row-major (leader, active column) order of an untiled scan
+                    order = torch.argsort(nz_rows.to(torch.int64) * active_count + torch.cat(part_cols), stable=True)
+                    nz_rows, nz_rec, nz_scores = nz_rows[order], nz_rec[order], nz_scores[order]
+                rows_cpu = nz_rows.cpu().tolist()
+                recs_cpu = nz_rec.cpu().tolist()
+                scores_cpu = nz_scores.cpu().tolist()
+            else:
+                rows_cpu, recs_cpu, scores_cpu = [], [], []
 
             cands_by_row = [[] for _ in range(len(batch_leaders))]
             scores_by_row = [[] for _ in range(len(batch_leaders))]
@@ -778,7 +979,7 @@ def cluster_by_similarity(
                 scores_by_row[r_b].append(sc)
 
             pre_adj, pre_sims = _precompute_batch_bmm_matrices(
-                cands_by_row, embeddings, similarity_threshold
+                cands_by_row, embeddings, similarity_threshold, device, compute_dtype
             )
 
             batch_claimed: List[int] = []
@@ -827,7 +1028,7 @@ def cluster_by_similarity(
                         )
                     else:
                         members_list, clamped_sim = _resolve_multi_member_clique(
-                            cands, idx_val, embeddings, similarity_threshold
+                            cands, idx_val, embeddings, similarity_threshold, device, compute_dtype
                         )
                     if len(members_list) > 1:
                         duplicate_groups.append(DuplicateGroup(

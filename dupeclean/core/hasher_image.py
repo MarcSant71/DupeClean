@@ -12,12 +12,14 @@ import math
 import time
 import queue
 import threading
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 import torch
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 import numpy as np
 
 from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_size
-from dupeclean.core.conversion_logger import log_conversion_error
+from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.hardware import (
     choose_embedding_storage_device,
     get_compute_device,
@@ -64,6 +66,7 @@ CHANNELS = 3
 ALPHA = 1.2  # Calibrated spectral whitening: attenuates static background without amplifying compression noise
 DIM_SIZE = CHANNELS * LOW_FREQ_SIZE * LOW_FREQ_SIZE  # 768 dimensions (1,536 bytes in FP16)
 _SINGLE_READ_IMAGE_THRESHOLD = 4 * 1024 * 1024  # 4 MB cap prevents RAM spikes across concurrent workers
+_HEIF_THUMBNAIL_FAST_PATH = True  # Decode embedded HEIC thumbnails (>= target size) instead of full HEVC grids
 
 _EXIF_TRANSPOSE_MAP = {
     2: Image.Transpose.FLIP_LEFT_RIGHT,
@@ -89,8 +92,63 @@ def _to_opaque_rgb(img: Image.Image) -> Image.Image:
     return img if img.mode == "RGB" else img.convert("RGB")
 
 
+_HEIF_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"})
+# Embedded thumbnail aspect ratio must match the primary image within this relative tolerance
+_HEIF_THUMB_ASPECT_TOL = 0.03
+
+
+def _decode_heif_thumbnail(stream, target_size: int) -> Optional[np.ndarray]:
+    """
+    HEIC fast path: decode the embedded HEIF thumbnail (iPhone: 512 px long edge, ~7 ms) instead of
+    the full 12-48 MP tiled HEVC grid (~170 ms), when its short side still covers target_size and its
+    aspect ratio matches the primary image. libheif applies the same irot/imir transforms to the
+    thumbnail as to the primary image. Returns None (stream rewound) to fall back to a full decode.
+    """
+    try:
+        head = stream.read(12)
+        stream.seek(0)
+        if len(head) < 12 or head[4:8] != b"ftyp" or head[8:12] not in _HEIF_BRANDS:
+            return None
+        import pillow_heif
+
+        heif_file = pillow_heif.open_heif(stream, convert_hdr_to_8bit=True)
+        primary = heif_file[heif_file.primary_index]
+        n_thumbs = len(primary.info.get("thumbnails") or ())
+        if n_thumbs == 0:
+            stream.seek(0)
+            return None
+        main_w, main_h = primary.size
+        main_ar = main_w / max(1, main_h)
+        best = None
+        for t_idx in range(n_thumbs):
+            thumb = primary.get_thumbnail(t_idx)
+            t_w, t_h = thumb.size
+            if min(t_w, t_h) < target_size:
+                continue
+            if abs((t_w / max(1, t_h)) - main_ar) > _HEIF_THUMB_ASPECT_TOL * main_ar:
+                continue
+            if best is None or t_w * t_h < best.size[0] * best.size[1]:
+                best = thumb
+        if best is None:
+            stream.seek(0)
+            return None
+        resampling = Image.Resampling.BILINEAR if target_size > IMG_SIZE else Image.Resampling.HAMMING
+        rgb = _to_opaque_rgb(best.to_pillow()).resize((target_size, target_size), resampling)
+        return np.asarray(rgb, dtype=np.uint8)
+    except Exception:
+        try:
+            stream.seek(0)
+        except Exception:
+            pass
+        return None
+
+
 def _decode_image_from_stream(stream, target_size: int = IMG_SIZE) -> np.ndarray:
     """Decode with draft prescaling, anti-aliased downsampling, and fast post-resize EXIF orientation fix."""
+    if _HEIF_THUMBNAIL_FAST_PATH:
+        thumb_arr = _decode_heif_thumbnail(stream, target_size)
+        if thumb_arr is not None:
+            return thumb_arr
     with Image.open(stream) as img:
         img.draft("RGB", (target_size * 2, target_size * 2))
         orient = 1
@@ -427,8 +485,8 @@ def extract_image_embeddings(
                             drv_sem.release()
                     item = (rec, arr, False, None, None)
                 except Exception as exc:
-                    # Log real failure reason to logs/conversion.log without ever interrupting the batch
-                    log_conversion_error(
+                    # Log real failure reason to logs/error.log without ever interrupting the batch
+                    log_file_error(
                         "IMAGES",
                         "DECODE" if opened_ok else "READ",
                         rec.path,

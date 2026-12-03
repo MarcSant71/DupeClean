@@ -12,6 +12,7 @@ import torch
 from PySide6.QtCore import QThread, Signal
 
 from dupeclean.core.models import FileRecord, ScanPath, ScanMode, DuplicateGroup, format_size
+from dupeclean.core.error_logger import reset_scan_error_count
 from dupeclean.core.scanner import crawl_directories
 from dupeclean.core.hasher_exact import find_exact_duplicates
 from dupeclean.core.hasher_image import extract_image_embeddings
@@ -46,6 +47,7 @@ class ScanWorker(QThread):
 
     def run(self):
         try:
+            reset_scan_error_count()
             total_stages = 3 if self.mode == ScanMode.EXACT else 4
             cache = CacheManager()
 

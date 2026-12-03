@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from dupeclean import __version__
+from dupeclean.core.error_logger import get_scan_error_count, reset_scan_error_count
 from dupeclean.core.models import ScanMode, DuplicateGroup, FileRecord
 from dupeclean.core.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from dupeclean.core.cache import CacheManager
@@ -943,6 +944,7 @@ class MainWindow(QMainWindow):
         self.preview_panel.setVisible(False)
         self._was_cancelled = False
         self._is_scan_mounting = False
+        reset_scan_error_count()
         self._stage_rate_tracker.reset()
         self.current_stage_num = 1
         self.total_stages = 3 if self.current_mode == ScanMode.EXACT else 4
@@ -1082,16 +1084,30 @@ class MainWindow(QMainWindow):
         total_files = sum(len(g.files) for g in groups)
         total_reclaim = sum(g.reclaimable_bytes for g in groups)
         reclaim_str = format_size(total_reclaim)
+        err_suffix = self._format_scan_error_suffix()
 
         if groups:
             group_word = "group" if len(groups) == 1 else "groups"
             file_word = "file" if total_files == 1 else "files"
             self.lbl_status.setText(
                 f"Scan completed! Found {len(groups)} duplicate {group_word} "
-                f"({total_files} {file_word}). Estimated space to free: {reclaim_str}."
+                f"({total_files} {file_word}). Estimated space to free: {reclaim_str}.{err_suffix}"
             )
         else:
-            self.lbl_status.setText("Scan completed. No duplicates found with current filters.")
+            self.lbl_status.setText(f"Scan completed. No duplicates found with current filters.{err_suffix}")
+
+    def _format_scan_error_suffix(self) -> str:
+        """Build a concise status-bar notice only when unrecoverable file/image/video errors occurred."""
+        err_count = get_scan_error_count()
+        if err_count <= 0:
+            return ""
+        noun = {
+            ScanMode.EXACT: "file",
+            ScanMode.IMAGES: "image",
+            ScanMode.VIDEOS: "video",
+        }.get(self.current_mode, "file")
+        err_word = "error" if err_count == 1 else "errors"
+        return f" ({err_count:,} {noun} {err_word} — check logs/error.log)"
 
     @Slot(str)
     def _on_scan_error(self, err_msg: str):
@@ -1116,7 +1132,7 @@ class MainWindow(QMainWindow):
         self._set_scanning_state(False)
         if getattr(self, "_was_cancelled", False):
             self.stage_widget.setVisible(False)
-            self.lbl_status.setText("Scan cancelled by user.")
+            self.lbl_status.setText(f"Scan cancelled by user.{self._format_scan_error_suffix()}")
             self._was_cancelled = False
 
     @staticmethod

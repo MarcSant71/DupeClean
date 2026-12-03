@@ -16,7 +16,7 @@ from typing import List, Callable, Optional, Tuple, Dict, Any
 import xxhash
 from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_size
 from dupeclean.core.cache import AsyncBatchWriter, CacheManager
-from dupeclean.core.conversion_logger import log_conversion_error
+from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
 
 _EXACT_STORAGE_PRIORITY = {"ssd": 0, "unknown": 1, "iscsi": 2, "network": 2, "hdd": 3}
@@ -136,7 +136,7 @@ def _read_signature(args: Tuple[FileRecord, Optional[Callable[[], bool]]]) -> Op
                 h = hasher.hexdigest()
                 return rec, h, False
     except (OSError, PermissionError) as exc:
-        log_conversion_error("EXACT", "READ", rec.path, f"{type(exc).__name__}: {exc}")
+        log_file_error("EXACT", "READ", rec.path, f"{type(exc).__name__}: {exc}")
         return None
 
 
@@ -173,7 +173,7 @@ def _compute_full_hash_worker(
         rec.hash_value = h
         return rec, h
     except (OSError, PermissionError) as exc:
-        log_conversion_error("EXACT", "READ", rec.path, f"{type(exc).__name__}: {exc}")
+        log_file_error("EXACT", "READ", rec.path, f"{type(exc).__name__}: {exc}")
         return None
 
 

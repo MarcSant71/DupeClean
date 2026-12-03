@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 from collections import OrderedDict
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 from PySide6.QtCore import Qt, Signal, Slot, QThread, QObject, QSize, QPointF, QRectF
 from PySide6.QtGui import QPixmap, QImage, QColor, QFont, QPainter, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -18,11 +18,13 @@ from PySide6.QtWidgets import (
     QFrame, QSizePolicy, QApplication
 )
 
+from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.models import FileRecord
 from dupeclean.core.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from dupeclean.core.hasher_image import ensure_heif_registered
 from dupeclean.ui.results_table import format_size
 
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 ensure_heif_registered()
 
 
@@ -223,6 +225,7 @@ class PreviewWorker(QThread):
             else:
                 return None, {"error": "Unsupported media format"}
         except Exception as e:
+            log_file_error("PREVIEW", "DECODE", path, f"{type(e).__name__}: {e}", count_in_scan=False)
             return None, {"error": str(e)}
 
     def _load_image(self, file_rec: FileRecord) -> Tuple[Optional[QPixmap], Dict[str, Any]]:
@@ -317,6 +320,7 @@ class PreviewWorker(QThread):
                 }
                 return pixmap, meta
         except Exception as e:
+            log_file_error("PREVIEW", "DECODE", path, f"{type(e).__name__}: {e}", count_in_scan=False)
             return None, {"error": str(e)}
 
         return None, {"error": "Could not decode video frame"}
