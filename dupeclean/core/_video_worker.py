@@ -15,7 +15,10 @@ from PIL import Image
 from dupeclean.core.cache import _open_random_binary, compute_prefix_hash_from_stream
 from dupeclean.core.scanner import get_volume_capabilities
 
-av.logging.set_level(av.logging.PANIC)
+# Keep PyAV's native no-op log callback (level None). Any numeric level installs a Python callback that
+# needs the GIL from FFmpeg's decoder threads, which deadlocks when a frame-threaded codec context is
+# freed (main thread holds the GIL while joining those threads). Observed on HEVC phone/drone videos.
+av.logging.set_level(None)
 
 # Map heavy modern video codecs to embedded FFmpeg 8 NVIDIA CUVID hardware decoders.
 # Lightweight legacy codecs (mpeg4/XviD AVI, mpeg1/2, mjpeg) decode faster on multi-thread CPU
@@ -48,6 +51,7 @@ def crop_letterbox(
     frames: Sequence[np.ndarray],
     threshold: int = 22,
     output_size: int = VIDEO_IMG_SIZE,
+    flat_std: float = 10.0,
 ) -> np.ndarray:
     """
     Detect and crop static black bars (letterbox / pillarbox) across all sampled frames.
@@ -59,17 +63,25 @@ def crop_letterbox(
 
     stack = np.stack([np.asarray(f, dtype=np.uint8) for f in frames])
     h, w = stack.shape[1], stack.shape[2]
-    max_frame = stack.max(axis=0)
-    row_means = max_frame.mean(axis=(1, 2))
-    col_means = max_frame.mean(axis=(0, 2))
+    max_frame = stack.max(axis=0).astype(np.float32)
+
+    # A letterbox/pillarbox bar is dark AND uniform. Dark-but-textured rows (night scenes, logos on black,
+    # dark UI menus) are content: treating them as bars made the crop depend on tiny decoder/scaler
+    # differences (CUVID vs CPU) and cut real content.
+    row_is_content = (max_frame.mean(axis=(1, 2)) > threshold) | (max_frame.std(axis=(1, 2)) > flat_std)
+    col_is_content = (max_frame.mean(axis=(0, 2)) > threshold) | (max_frame.std(axis=(0, 2)) > flat_std)
 
     min_rows = max(16, h // 4)
     min_cols = max(16, w // 4)
-    valid_rows = np.where(row_means > threshold)[0]
-    valid_cols = np.where(col_means > threshold)[0]
+    valid_rows = np.where(row_is_content)[0]
+    valid_cols = np.where(col_is_content)[0]
 
     top, bottom = (int(valid_rows[0]), int(valid_rows[-1]) + 1) if len(valid_rows) >= min_rows else (0, h)
     left, right = (int(valid_cols[0]), int(valid_cols[-1]) + 1) if len(valid_cols) >= min_cols else (0, w)
+    if bottom - top < min_rows:
+        top, bottom = 0, h
+    if right - left < min_cols:
+        left, right = 0, w
 
     has_crop = top > 0 or bottom < h or left > 0 or right < w
     out = []
@@ -85,13 +97,32 @@ def crop_letterbox(
     return np.array(out, dtype=np.uint8)
 
 
+_CUDA_HWACCEL = None
+
+
+def _cuda_hwaccel():
+    """
+    NVDEC through FFmpeg's hwaccel API on the stream's OWN decoder (h264/hevc/av1/vp9...): it handles
+    every container's extradata (the hand-built *_cuvid context decoded HEVC-in-MKV as green garbage)
+    and uses exactly the same seek/frame-selection logic as the CPU path, so GPU and CPU signatures
+    match by construction. Unsupported codecs transparently fall back to software decoding.
+    """
+    global _CUDA_HWACCEL
+    if _CUDA_HWACCEL is None:
+        from av.codec.hwaccel import HWAccel
+        _CUDA_HWACCEL = HWAccel(device_type="cuda", allow_software_fallback=True)
+    return _CUDA_HWACCEL
+
+
 def _frame_to_sample_array(frame: av.VideoFrame) -> np.ndarray:
     """
-    Convert a decoded PyAV frame directly into a compact 128x128 RGB numpy array
-    using FFmpeg libswscale SIMD in a single pass (avoids materializing 24 MB 4K RGB PIL buffers).
+    Convert a decoded PyAV frame directly into a compact square RGB numpy array
+    using FFmpeg libswscale SIMD in a single pass (avoids materializing 24 MB 4K RGB PIL buffers),
+    upright as it is DISPLAYED: phone cameras store landscape pixels plus a display-matrix rotation,
+    while exported/shared copies are re-encoded already upright, so ignoring it broke those matches.
     """
     try:
-        return frame.to_ndarray(
+        arr = frame.to_ndarray(
             format="rgb24",
             width=_SAMPLE_DETECT_SIZE,
             height=_SAMPLE_DETECT_SIZE,
@@ -100,7 +131,37 @@ def _frame_to_sample_array(frame: av.VideoFrame) -> np.ndarray:
         img = frame.to_image().convert("RGB").resize(
             (_SAMPLE_DETECT_SIZE, _SAMPLE_DETECT_SIZE), Image.Resampling.BILINEAR
         )
-        return np.asarray(img, dtype=np.uint8)
+        arr = np.asarray(img, dtype=np.uint8)
+    return _apply_display_rotation(arr, frame)
+
+
+# Display rotation of the video being sampled in this worker process (one task at a time). Frames
+# downloaded from NVDEC (hwaccel) lose their side data, so their rotation reads 0; the value probed
+# from a software-decoded first frame is used for them instead.
+_TASK_ROTATION_OVERRIDE = 0.0
+
+
+def _probe_display_rotation(path_str: str, options) -> float:
+    """Read the display-matrix rotation by software-decoding only the first frame (cheap, any container)."""
+    try:
+        with av.open(path_str, options=options) as c:
+            if not c.streams.video:
+                return 0.0
+            for f in c.decode(c.streams.video[0]):
+                return float(getattr(f, "rotation", 0) or 0)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _apply_display_rotation(arr: np.ndarray, frame) -> np.ndarray:
+    """Rotate a (square) sample by the frame's display-matrix rotation (degrees counterclockwise)."""
+    try:
+        rotation = float(getattr(frame, "rotation", 0) or 0) or _TASK_ROTATION_OVERRIDE
+    except Exception:
+        return arr
+    k = int(round(rotation / 90.0)) % 4
+    return np.ascontiguousarray(np.rot90(arr, k)) if k else arr
 
 
 def _decode_frame_near_timestamp(
@@ -143,146 +204,6 @@ def _decode_frame_near_timestamp(
     return _frame_to_sample_array(best_frame), last_sec
 
 
-def _decode_frame_near_timestamp_cuvid(
-    container,
-    stream,
-    ctx,
-    target_sec: float,
-    tb: float,
-    max_decode_frames: int = 600,
-    do_seek: bool = True,
-) -> Tuple[Optional[np.ndarray], float]:
-    """
-    Seek backward to the nearest keyframe before target_sec and decode forward using FFmpeg 8
-    embedded NVIDIA CUVID with silicon 224x224 downscale (eliminating 40x PCIe transfer overhead).
-    """
-    if do_seek:
-        target_pts = max(0, int(target_sec / tb))
-        container.seek(target_pts, any_frame=False, backward=True, stream=stream)
-        ctx.flush_buffers()
-
-    best_frame = None
-    best_diff = float("inf")
-    last_sec = -1e9
-    seek_f = 0
-    done = False
-
-    for pkt in container.demux(stream):
-        if pkt.dts is None:
-            continue
-        pkt_ts = pkt.pts if pkt.pts is not None else pkt.dts
-        for f in ctx.decode(pkt):
-            seek_f += 1
-            raw_ts = f.pts if f.pts is not None else (f.dts if f.dts is not None else pkt_ts)
-            if raw_ts is not None:
-                f_sec = float(raw_ts * tb)
-                last_sec = f_sec
-                diff = abs(f_sec - target_sec)
-                if diff < best_diff:
-                    best_diff = diff
-                    best_frame = f
-                if f_sec >= target_sec or seek_f >= max_decode_frames:
-                    done = True
-                    break
-            else:
-                best_frame = f
-                done = True
-                break
-        if done:
-            break
-
-    # Flush delayed B-frames at EOF if no frame reached target_sec yet
-    if best_frame is None:
-        for f in ctx.decode(None):
-            raw_ts = f.pts if f.pts is not None else f.dts
-            if raw_ts is not None:
-                f_sec = float(raw_ts * tb)
-                last_sec = f_sec
-                diff = abs(f_sec - target_sec)
-                if diff < best_diff:
-                    best_diff = diff
-                    best_frame = f
-            else:
-                best_frame = f
-                break
-
-    if best_frame is None:
-        return None, last_sec
-    return _frame_to_sample_array(best_frame), last_sec
-
-
-def _try_cuvid_extract_frames(
-    container,
-    stream,
-    start_sec: float,
-    dur: float,
-    tb: float,
-) -> Tuple[List[np.ndarray], Optional[str]]:
-    """
-    Attempt hardware-accelerated decoding via embedded FFmpeg 8 *_cuvid with native 224x224 resize.
-    Returns (frames_list, fallback_reason_or_None). Never raises; caller falls back cleanly to CPU.
-    """
-    codec_name = getattr(stream.codec_context, "name", "") or ""
-    dec_name = _CUVID_CODEC_MAP.get(codec_name)
-    if not dec_name or dec_name not in _AVAILABLE_CUVID_DECODERS:
-        return [], None  # Expected non-CUVID codec (e.g. wmv/prores/theora) -> silent CPU decode
-
-    ctx = None
-    try:
-        ctx = av.Codec(dec_name, "r").create()
-        if stream.codec_context.extradata:
-            ctx.extradata = stream.codec_context.extradata
-        ctx.options = {"resize": f"{_SAMPLE_DETECT_SIZE}x{_SAMPLE_DETECT_SIZE}"}
-        ctx.open()
-
-        frames: List[np.ndarray] = []
-        if dur < 1.0:
-            container.seek(0)
-            ctx.flush_buffers()
-            for pkt in container.demux(stream):
-                if pkt.dts is None:
-                    continue
-                for f in ctx.decode(pkt):
-                    frames.append(_frame_to_sample_array(f))
-                    if len(frames) >= 5:
-                        break
-                if len(frames) >= 5:
-                    break
-            if not frames:
-                for f in ctx.decode(None):
-                    frames.append(_frame_to_sample_array(f))
-                    if len(frames) >= 5:
-                        break
-        else:
-            percentages = (0.10, 0.30, 0.50, 0.70, 0.90)
-            last_decoded_sec = -1e9
-            for pct in percentages:
-                target_sec = start_sec + dur * pct
-                do_seek = not (0.0 <= (target_sec - last_decoded_sec) <= 2.5)
-                arr_f, last_sec = _decode_frame_near_timestamp_cuvid(
-                    container, stream, ctx, target_sec, tb, do_seek=do_seek
-                )
-                if last_sec > -1e8:
-                    last_decoded_sec = last_sec
-                if arr_f is None and target_sec > start_sec:
-                    fallback_sec = max(start_sec, target_sec - max(2.0, dur * 0.08))
-                    arr_f, last_sec = _decode_frame_near_timestamp_cuvid(
-                        container, stream, ctx, fallback_sec, tb, do_seek=True
-                    )
-                    if last_sec > -1e8:
-                        last_decoded_sec = last_sec
-                if arr_f is not None:
-                    frames.append(arr_f)
-
-        if frames:
-            return frames, None
-        return [], f"CUVID ({dec_name}) yielded 0 frames; decoded via CPU"
-    except Exception as exc:
-        return [], f"CUVID ({dec_name}) failed ({type(exc).__name__}: {exc}); decoded via CPU"
-    finally:
-        del ctx
-
-
 def _collect_video_metadata(path_str: str) -> Tuple[int, int, Optional[str]]:
     """Collect (volume_id, file_id, prefix_hash) in a SINGLE file open (zero double iSCSI roundtrip)."""
     p = Path(path_str)
@@ -323,10 +244,22 @@ def _worker_decode_path(
     is_dav = p.suffix.lower() == ".dav"
     options = {"probesize": "65536", "analyzeduration": "0"} if is_dav else None
 
-    try:
-        container = av.open(path_str, options=options)
-    except Exception:
-        return path_str, -1.0, None, vol_id, f_id, p_hash, None
+    global _TASK_ROTATION_OVERRIDE
+    _TASK_ROTATION_OVERRIDE = 0.0
+    container = None
+    hw_active = False
+    if use_cuvid and not is_dav:
+        _TASK_ROTATION_OVERRIDE = _probe_display_rotation(path_str, options)
+        try:
+            container = av.open(path_str, options=options, hwaccel=_cuda_hwaccel())
+            hw_active = True
+        except Exception:
+            container = None
+    if container is None:
+        try:
+            container = av.open(path_str, options=options)
+        except Exception:
+            return path_str, -1.0, None, vol_id, f_id, p_hash, None
 
     fallback_note: Optional[str] = None
     try:
@@ -346,24 +279,21 @@ def _worker_decode_path(
 
         # 1. Strategy A: Timestamp-Accurate Seek + Forward Decode (MP4, MKV, AVI, MOV, WEBM, etc.)
         if not is_dav:
-            # 1A. Fast hardware path on RTX GPUs: FFmpeg 8 *_cuvid + silicon 224x224 downscale
-            if use_cuvid:
-                frames, fallback_note = _try_cuvid_extract_frames(container, stream, start_sec, dur, tb)
-                if not frames:
-                    # Reset container cleanly before falling back to multi-thread CPU decode
+            # 1B. Timestamp-accurate sampling, identical for NVDEC (hwaccel) and software decoding.
+            # If the hardware attempt yields nothing, reopen on the software decoder and sample again.
+            for attempt in range(2 if hw_active else 1):
+                if frames:
+                    break
+                if attempt == 1:
                     try:
-                        container.seek(0)
+                        container.close()
                     except Exception:
-                        try:
-                            container.close()
-                        except Exception:
-                            pass
-                        container = av.open(path_str, options=options)
-                        stream = container.streams.video[0]
-
-            # 1B. Multi-thread PyAV CPU decode (universal CPU path & seamless CUVID fallback)
-            if not frames:
-                if cpu_threads > 1:
+                        pass
+                    container = av.open(path_str, options=options)
+                    stream = container.streams.video[0]
+                    hw_active = False
+                    fallback_note = "NVDEC (hwaccel) decode yielded no frames; decoded via CPU"
+                if cpu_threads > 1 and not hw_active:
                     try:
                         stream.thread_type = "AUTO"
                         stream.codec_context.thread_count = cpu_threads

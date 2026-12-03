@@ -1,7 +1,7 @@
 """
 High-Performance Video Signature Extractor with Embedded FFmpeg (PyAV) + RTX DINOv2-ViT-S/14 + YCbCr DCT.
 - Decodes 5 temporal keyframes per video inside crash-isolated PyAV (FFmpeg 8) worker processes
-  with RAM-adaptive pool recycling, surgical 1-by-1 poison-file quarantine, and conversion.log reporting.
+  with RAM-adaptive pool recycling, surgical 1-by-1 poison-file quarantine, and error.log reporting.
 - Computes Hybrid DINOv2-ViT-S/14 + YCbCr 2D DCT temporal embeddings (5 x 768 = 3,840-D = 7,680 bytes FP16)
   on NVIDIA RTX Tensor Cores (30/40/50 Series), with seamless CPU FP32 fallback on non-GPU systems.
 """
@@ -9,7 +9,9 @@ High-Performance Video Signature Extractor with Embedded FFmpeg (PyAV) + RTX DIN
 import os
 import time
 from collections import defaultdict
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Callable
@@ -17,10 +19,13 @@ import numpy as np
 import torch
 
 import av
-av.logging.set_level(av.logging.PANIC)
+# Keep PyAV's native no-op log callback (level None). Any numeric level installs a Python callback that
+# needs the GIL from FFmpeg's decoder threads, which deadlocks when a frame-threaded codec context is
+# freed (main thread holds the GIL while joining those threads). Observed on HEVC phone/drone videos.
+av.logging.set_level(None)
 
 from dupeclean.core.models import FileRecord, format_size
-from dupeclean.core.conversion_logger import log_conversion_error
+from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.hardware import (
     choose_embedding_storage_device,
     get_compute_device,
@@ -55,6 +60,13 @@ from dupeclean.core._video_worker import (
 
 # Calibrated spectral whitening for video re-encodes (balances structural detail vs MPEG-4/H.264 noise)
 VIDEO_ALPHA = 1.0
+
+# Per-video watchdog: a decode task still running this long after it started in a worker is treated as a
+# hung native decoder (observed: PyAV/FFmpeg CPU decode deadlocks on some 4K HEVC drone files with 0% CPU).
+# The hung worker pool is killed, the culprit is tombstoned, and innocent in-flight videos are re-queued,
+# so one bad file can never freeze the whole scan. Normal decodes take < 1 s (CUVID) to a few seconds (CPU 4K).
+VIDEO_TASK_TIMEOUT_S = 120.0
+_HUNG_DECODE_REASON = "Decoder hung for more than {:.0f}s in isolated PyAV worker (tombstoned)"
 
 
 def get_video_duration(path: Path) -> Optional[float]:
@@ -532,7 +544,7 @@ def extract_video_embeddings(
     expected_cpu_shape = (VIDEO_NUM_SAMPLES, frame_size, frame_size, VIDEO_CHANNELS)
 
     def _diagnose_failed_video(p_str: str) -> str:
-        """Pure-Python OS check (never invokes native decoders in main process) for conversion.log."""
+        """Pure-Python OS check (never invokes native decoders in main process) for error.log."""
         try:
             st = os.stat(p_str)
             if st.st_size == 0:
@@ -541,16 +553,12 @@ def extract_video_embeddings(
         except OSError as exc:
             return f"{type(exc).__name__}: {exc}"
 
-    def _handle_cpu_decoded_result(res, extra_log_note: Optional[str] = None) -> None:
+    def _handle_cpu_decoded_result(res) -> None:
         nonlocal processed_count, processed_bytes
         processed_count += 1
 
         if res is not None:
-            if len(res) >= 7:
-                p_str, duration, frames_arr, vol_id, f_id, p_hash, fallback_note = res[:7]
-            else:
-                p_str, duration, frames_arr, vol_id, f_id, p_hash = res
-                fallback_note = None
+            p_str, duration, frames_arr, vol_id, f_id, p_hash = res[:6]
             rec = path_to_rec.get(p_str)
             if rec is not None:
                 processed_bytes += rec.size
@@ -593,11 +601,9 @@ def extract_video_embeddings(
                     reason = _diagnose_failed_video(str(rec.path))
                     if clones_count:
                         reason = f"{reason} (+{clones_count} identical clone(s) skipped)"
-                    log_conversion_error("VIDEOS", "DECODE", rec.path, reason)
+                    log_file_error("VIDEOS", "DECODE", rec.path, reason)
                 else:
-                    note = fallback_note or extra_log_note
-                    if note:
-                        log_conversion_error("VIDEOS", "CUVID_FALLBACK", rec.path, note)
+                    # GPU->CPU fallback and CUVID rescue decoded cleanly; not an error, so never pollute error.log
                     rec.duration = duration
                     batch_cpu_records.append(rec)
                     batch_cpu_frames.append(frames_arr)
@@ -611,12 +617,12 @@ def extract_video_embeddings(
     cpu_paths: List[str] = [str(r.path) for r in decode_recs]
 
     def _tombstone_poison_path(p_str: str, reason: str = "Native decoder crash in isolated PyAV worker (tombstoned)") -> None:
-        """Persist permanent tombstone for a verified crash-inducing poison video and log to conversion.log."""
+        """Persist permanent tombstone for a verified crash-inducing poison video and log to error.log."""
         nonlocal processed_count, processed_bytes
         rec = path_to_rec.get(p_str)
         processed_count += 1
         if rec is None:
-            log_conversion_error("VIDEOS", "PYAV_CRASH", p_str, reason)
+            log_file_error("VIDEOS", "PYAV_CRASH", p_str, reason)
             return
         processed_bytes += rec.size
         tomb_entries = [(
@@ -649,7 +655,7 @@ def extract_video_embeddings(
                     ))
         cache_writer.add_batch(tomb_entries)
         full_reason = f"{reason} (+{clones_count} identical clone(s) skipped)" if clones_count else reason
-        log_conversion_error("VIDEOS", "PYAV_CRASH", rec.path, full_reason)
+        log_file_error("VIDEOS", "PYAV_CRASH", rec.path, full_reason)
         _emit_video_progress(force=True)
 
     cuvid_budget = int(budgets.get("cuvid_workers", 0))
@@ -697,7 +703,6 @@ def extract_video_embeddings(
                 max_in_flight = num_workers * 3
                 idx_cursor = 0
                 quarantine_paths: List[str] = []
-                cuvid_rescued_paths: Set[str] = set()
                 pyav_recycle_per_worker = int(budgets.get("pyav_recycle_per_worker", 200))
                 cpu_recycle_batch = (
                     max(num_workers * pyav_recycle_per_worker, num_workers)
@@ -708,36 +713,64 @@ def extract_video_embeddings(
 
                 executor = ProcessPoolExecutor(max_workers=num_workers)
                 in_flight = {}
+                started_at: Dict[object, float] = {}  # future -> monotonic time it was first seen running
+                retry_paths: deque = deque()  # innocent videos re-queued after a hung pool was killed
+
+                def _has_pending() -> bool:
+                    return bool(retry_paths) or idx_cursor < cpu_total
 
                 def _refill() -> bool:
                     nonlocal idx_cursor, cpu_submitted_in_cycle
-                    while idx_cursor < cpu_total and len(in_flight) < max_in_flight:
+                    while _has_pending() and len(in_flight) < max_in_flight:
                         if cpu_recycle_batch > 0 and cpu_submitted_in_cycle >= cpu_recycle_batch:
                             break
-                        p_next = cpu_paths[idx_cursor]
+                        from_retry = bool(retry_paths)
+                        p_next = retry_paths[0] if from_retry else cpu_paths[idx_cursor]
                         try:
                             fut_c = executor.submit(primary_worker_fn, _build_worker_arg(p_next, primary_worker_fn))
                         except BrokenProcessPool:
                             return False
-                        idx_cursor += 1
+                        if from_retry:
+                            retry_paths.popleft()
+                        else:
+                            idx_cursor += 1
                         cpu_submitted_in_cycle += 1
                         in_flight[fut_c] = p_next
                     return True
 
-                if not _refill():
+                def _drain_pending_to_quarantine() -> None:
+                    nonlocal idx_cursor
+                    quarantine_paths.extend(retry_paths)
+                    retry_paths.clear()
                     quarantine_paths.extend(cpu_paths[idx_cursor:])
-                    if use_cuvid_pool:
-                        cuvid_rescued_paths.update(cpu_paths[idx_cursor:])
                     idx_cursor = cpu_total
+
+                if not _refill():
+                    _drain_pending_to_quarantine()
 
                 while in_flight:
                     if stop_check and stop_check():
                         cancelled = True
                         break
                     done_futs, _ = wait(in_flight.keys(), timeout=0.05, return_when=FIRST_COMPLETED)
+
+                    # Watchdog: detect tasks stuck in a hung native decoder
+                    now_mono = time.monotonic()
+                    hung_futs = []
+                    for fut_w in in_flight:
+                        if fut_w in done_futs:
+                            continue
+                        t_start = started_at.get(fut_w)
+                        if t_start is None:
+                            if fut_w.running():
+                                started_at[fut_w] = now_mono
+                        elif now_mono - t_start > VIDEO_TASK_TIMEOUT_S:
+                            hung_futs.append(fut_w)
+
                     pool_broken = False
                     crashed_batch: List[str] = []
                     for fut in done_futs:
+                        started_at.pop(fut, None)
                         p_src = in_flight.pop(fut)
                         try:
                             res = fut.result()
@@ -748,11 +781,31 @@ def extract_video_embeddings(
                         except Exception as exc:
                             if use_cuvid_pool:
                                 quarantine_paths.append(p_src)
-                                cuvid_rescued_paths.add(p_src)
                             else:
                                 _tombstone_poison_path(p_src, f"Worker exception ({type(exc).__name__}: {exc})")
                             continue
                         _handle_cpu_decoded_result(res)
+
+                    if not pool_broken and hung_futs:
+                        # Hung native decoder: kill the whole pool (a stuck worker cannot be cancelled),
+                        # tombstone ONLY the timed-out videos and re-queue every innocent in-flight video.
+                        hung_paths = [in_flight.pop(f) for f in hung_futs if f in in_flight]
+                        retry_paths.extendleft(reversed(list(in_flight.values())))
+                        in_flight.clear()
+                        started_at.clear()
+                        _terminate_pool_processes(executor)
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        executor = None
+                        _flush_cpu_frame_batch()
+                        for hp in hung_paths:
+                            _tombstone_poison_path(hp, _HUNG_DECODE_REASON.format(VIDEO_TASK_TIMEOUT_S))
+                        if _has_pending() and not (stop_check and stop_check()):
+                            executor = ProcessPoolExecutor(max_workers=num_workers)
+                            cpu_submitted_in_cycle = 0
+                            if not _refill():
+                                _drain_pending_to_quarantine()
+                                break
+                        continue
 
                     if not pool_broken and not (stop_check and stop_check()):
                         if not _refill():
@@ -761,6 +814,7 @@ def extract_video_embeddings(
                     if pool_broken:
                         crashed_batch.extend(in_flight.values())
                         in_flight.clear()
+                        started_at.clear()
                         _terminate_pool_processes(executor)
                         executor.shutdown(wait=False, cancel_futures=True)
                         executor = None
@@ -770,20 +824,15 @@ def extract_video_embeddings(
                         elif crashed_batch:
                             # Rescue via isolated 1-by-1 pure-CPU worker so CUVID crashes still match in Stage 4!
                             quarantine_paths.extend(crashed_batch)
-                            if use_cuvid_pool:
-                                cuvid_rescued_paths.update(crashed_batch)
-                        if idx_cursor < cpu_total and not (stop_check and stop_check()):
+                        if _has_pending() and not (stop_check and stop_check()):
                             executor = ProcessPoolExecutor(max_workers=num_workers)
                             cpu_submitted_in_cycle = 0
                             if not _refill():
-                                quarantine_paths.extend(cpu_paths[idx_cursor:])
-                                if use_cuvid_pool:
-                                    cuvid_rescued_paths.update(cpu_paths[idx_cursor:])
-                                idx_cursor = cpu_total
+                                _drain_pending_to_quarantine()
                                 break
                         else:
                             break
-                    elif not in_flight and idx_cursor < cpu_total and not (stop_check and stop_check()):
+                    elif not in_flight and _has_pending() and not (stop_check and stop_check()):
                         # Proactive RAM-aware worker pool recycle to prevent C-heap / FFmpeg arena fragmentation
                         executor.shutdown(wait=True, cancel_futures=True)
                         executor = None
@@ -791,10 +840,7 @@ def extract_video_embeddings(
                         executor = ProcessPoolExecutor(max_workers=num_workers)
                         cpu_submitted_in_cycle = 0
                         if not _refill():
-                            quarantine_paths.extend(cpu_paths[idx_cursor:])
-                            if use_cuvid_pool:
-                                cuvid_rescued_paths.update(cpu_paths[idx_cursor:])
-                            idx_cursor = cpu_total
+                            _drain_pending_to_quarantine()
                             break
 
                 if executor is not None:
@@ -817,13 +863,29 @@ def extract_video_embeddings(
                                 q_exec = ProcessPoolExecutor(max_workers=1)
                             try:
                                 fut_q = q_exec.submit(cpu_worker_fn, _build_worker_arg(q_path, cpu_worker_fn))
-                                res_q = fut_q.result()
-                                rescue_note = (
-                                    "CUVID worker crashed natively; rescued via isolated CPU"
-                                    if q_path in cuvid_rescued_paths
-                                    else None
-                                )
-                                _handle_cpu_decoded_result(res_q, extra_log_note=rescue_note)
+                                # Bounded wait (watchdog) that still reacts to Stop within ~0.2 s
+                                q_deadline: Optional[float] = None
+                                res_q = None
+                                while True:
+                                    if stop_check and stop_check():
+                                        cancelled = True
+                                        break
+                                    try:
+                                        res_q = fut_q.result(timeout=0.2)
+                                        break
+                                    except FuturesTimeoutError:
+                                        if q_deadline is None and fut_q.running():
+                                            q_deadline = time.monotonic() + VIDEO_TASK_TIMEOUT_S
+                                        if q_deadline is not None and time.monotonic() > q_deadline:
+                                            raise
+                                if cancelled:
+                                    break
+                                _handle_cpu_decoded_result(res_q)
+                            except FuturesTimeoutError:
+                                _terminate_pool_processes(q_exec)
+                                q_exec.shutdown(wait=False, cancel_futures=True)
+                                q_exec = None
+                                _tombstone_poison_path(q_path, _HUNG_DECODE_REASON.format(VIDEO_TASK_TIMEOUT_S))
                             except BrokenProcessPool:
                                 _terminate_pool_processes(q_exec)
                                 q_exec.shutdown(wait=False, cancel_futures=True)

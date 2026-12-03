@@ -22,6 +22,24 @@ _DRIVE_STORAGE_KIND_CACHE: Dict[str, str] = {}
 _DRIVE_SSD_CACHE: Dict[str, Optional[bool]] = {}
 _CACHE_LOCK = threading.Lock()
 
+# Windows directory links (junctions and symlinks) re-expose another folder tree under a second path.
+# Following them double-counts files and makes one physical file appear as its own "duplicate".
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_LINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})  # IO_REPARSE_TAG_SYMLINK / IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _is_directory_link(entry: "os.DirEntry") -> bool:
+    """Return True for directory symlinks and NTFS junctions/mount points (cloud placeholders are NOT links)."""
+    try:
+        if entry.is_symlink():
+            return True
+        st = entry.stat(follow_symlinks=False)
+        if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+            return getattr(st, "st_reparse_tag", 0) in _LINK_REPARSE_TAGS
+    except OSError:
+        pass
+    return False
+
 
 def _extract_drive_letter(path: Path) -> str:
     """Fast drive-letter extraction avoiding os.path.abspath() syscall when path is already rooted."""
@@ -301,6 +319,8 @@ def crawl_directories(
                     try:
                         # is_dir / is_file on Windows use cached WIN32_FIND_DATA attributes
                         if entry.is_dir(follow_symlinks=False):
+                            if is_nt and _is_directory_link(entry):
+                                continue
                             sub_str = entry.path
                             if has_exclusions:
                                 sub_norm = norm_case(sub_str).rstrip("\\/")
@@ -412,7 +432,12 @@ def crawl_directories(
         for t in threads:
             t.join()
 
-    for sp in scan_paths:
+    # Reference folders are crawled FIRST so files shared by overlapping selections (e.g. a folder and
+    # one of its subfolders) are always flagged as protected reference files, never as deletable copies.
+    ordered_paths = sorted(scan_paths, key=lambda sp: not sp.is_reference)
+    existing_roots: List[Tuple[str, str]] = []  # (display key, normalized resolved prefix)
+
+    for sp in ordered_paths:
         if stop_check and stop_check():
             return records
         root_dir = sp.path.resolve()
@@ -421,8 +446,11 @@ def crawl_directories(
                 folder_counts_out[os.path.normpath(str(sp.path))] = 0
             continue
 
-        before_count = len(records)
         root_str = str(root_dir)
+        existing_roots.append((
+            os.path.normpath(str(sp.path)),
+            norm_case(os.path.normpath(root_str)).rstrip("\\/") + os.sep,
+        ))
         _maybe_report()
 
         # Scan root synchronously first: flat folders finish with zero thread-spawn overhead
@@ -444,11 +472,19 @@ def crawl_directories(
             else:
                 _crawl_tree_parallel(root_subdirs, sp.is_reference)
 
-        if folder_counts_out is not None and not (stop_check and stop_check()):
-            folder_counts_out[os.path.normpath(str(sp.path))] = len(records) - before_count
-
     if stop_check and stop_check():
         return records
+
+    if folder_counts_out is not None and existing_roots:
+        # Each folder reports exactly what lives inside it (same number as scanning it alone),
+        # independent of crawl order and of overlapping selections.
+        per_root = {key: 0 for key, _ in existing_roots}
+        for rec in records:
+            rec_key = norm_case(str(rec.path))
+            for key, prefix in existing_roots:
+                if rec_key.startswith(prefix):
+                    per_root[key] += 1
+        folder_counts_out.update(per_root)
 
     _maybe_report(force=True)
     return records

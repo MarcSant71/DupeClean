@@ -521,11 +521,13 @@ class HelpDialog(QDialog):
             <li>
                 <b>Protected Reference Folders (<code>Ref</code>):</b> Designate any master backup folder as 
                 <b>Reference</b>. DupeClean compares duplicate files against it, while ensuring files inside 
-                reference folders are strictly protected and <b>never marked for deletion</b>.
+                reference folders are strictly protected and <b>never marked for deletion</b>. Duplicates that exist
+                only <i>inside</i> a reference folder are not listed &mdash; uncheck <code>Ref</code> to review them.
+                Directory links (junctions and symlinks) are not followed, so a file is never counted or listed twice.
             </li>
             <li>
-                <b>Zero-Churn Hash Cache:</b> Damaged or unreadable files are automatically skipped and cached 
-                so subsequent scans never freeze or waste time on known unreadable media.
+                <b>Zero-Churn Hash Cache &amp; Error Logging:</b> Damaged or unreadable files are automatically skipped,
+                recorded in <code>logs/error.log</code>, and cached so subsequent scans never freeze or waste time on known unreadable media.
             </li>
         </ul>
         """
@@ -749,6 +751,22 @@ class HelpDialog(QDialog):
                 <i>Note: Clearing the cache removes all saved signatures, so the next scan on existing files will be slower
                 until the cache is rebuilt.</i>
             </p>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">Diagnostic Logs (<code>logs/</code>)</h3>
+            <ul>
+                <li>
+                    <b><code>logs/error.log</code>:</b> Lazy-created only when a file genuinely fails to read, hash,
+                    or decode after automatic recovery/CPU fallbacks, recording exact paths in
+                    <code>YYYY-MM-DD HH:MM:SS - &lt;path&gt; - &lt;error&gt;</code> format (5 MB rotation). Whenever
+                    new errors occur during a scan, the final status line notifies you (<i>check logs/error.log</i>).
+                </li>
+                <li>
+                    <b><code>logs/crash.log</code>:</b> Written only on unexpected critical application errors with
+                    automatic username and personal path redaction.
+                </li>
+            </ul>
         </div>
         """
         return self._create_browser(html)

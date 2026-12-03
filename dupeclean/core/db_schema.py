@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 6
 
 # Expected structural contract for the current executable: {table: (pk_column, {columns})}
 EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
@@ -276,11 +276,23 @@ def _migrate_3_to_4(conn: sqlite3.Connection) -> None:
     _ensure_indexes(conn)
 
 
+def _migrate_4_to_5(conn: sqlite3.Connection) -> None:
+    """Invalidate only cache_videos after the letterbox crop fix (dark-but-textured borders are content)."""
+    conn.execute("DELETE FROM cache_videos;")
+
+
+def _migrate_5_to_6(conn: sqlite3.Connection) -> None:
+    """Invalidate only cache_videos: samples now honor display rotation and NVDEC uses hwaccel (fixes HEVC-in-MKV)."""
+    conn.execute("DELETE FROM cache_videos;")
+
+
 MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     0: _migrate_0_to_1,
     1: _migrate_1_to_2,
     2: _migrate_2_to_3,
     3: _migrate_3_to_4,
+    4: _migrate_4_to_5,
+    5: _migrate_5_to_6,
 }
 
 
