@@ -572,6 +572,15 @@ def cluster_by_similarity(
     if stop_check and stop_check():
         return []
 
+    # Canonical input order (by path): groups must never depend on the order in which concurrent I/O
+    # workers happened to deliver the files (several devices are read at once). Done once, at the top level.
+    if _node_weights is None:
+        order_keys = [str(r.path).casefold() for r in records]
+        perm = sorted(range(n), key=order_keys.__getitem__)
+        if any(p != i for i, p in enumerate(perm)):
+            records = [records[i] for i in perm]
+            embeddings = embeddings[torch.as_tensor(perm, dtype=torch.int64, device=embeddings.device)]
+
     device = embeddings.device
 
     with torch.inference_mode():
@@ -723,7 +732,7 @@ def cluster_by_similarity(
             cand_degrees = cand_degrees + (w_tensor[candidates] - 1)
         cand_refs = is_ref_tensor[candidates]
         composite_keys = (cand_refs.to(torch.int64) * 1_000_000_000) + cand_degrees.to(torch.int64)
-        sorted_perm = torch.argsort(composite_keys, descending=True)
+        sorted_perm = torch.argsort(composite_keys, descending=True, stable=True)  # ties -> path order
         sorted_order = candidates[sorted_perm]
         sorted_degrees_cpu = cand_degrees[sorted_perm].cpu().tolist()
 

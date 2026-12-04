@@ -18,8 +18,8 @@ from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_s
 from dupeclean.core.cache import AsyncBatchWriter, CacheManager
 from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.io_scheduler import DeviceScheduler
 
-_EXACT_STORAGE_PRIORITY = {"ssd": 0, "unknown": 1, "iscsi": 2, "network": 2, "hdd": 3}
 
 
 def _open_sequential_unbuffered(path):
@@ -45,35 +45,7 @@ def _drive_worker_cap(kind: str, stage: str, cpu: int) -> int:
     return min(12, max(4, cpu // 2)) if stage == "header" else min(6, max(2, cpu // 4))
 
 
-def _build_drive_io_plan(
-    records: List[FileRecord], stage: str
-) -> Tuple[int, Dict[str, threading.Semaphore], Dict[str, int]]:
-    """
-    Build per-drive concurrency semaphores and storage-tier sort priorities so mixed-drive scans
-    (SSD + iSCSI/HDD) saturate fast SSDs first without throttling them to HDD concurrency.
-    """
-    cpu = os.cpu_count() or 4
-    drive_sems: Dict[str, threading.Semaphore] = {}
-    drive_prio: Dict[str, int] = {}
-    max_cap = 1
-    for r in records:
-        drv = os.path.splitdrive(str(r.path))[0].upper()
-        if drv in drive_sems:
-            continue
-        kind = get_storage_kind(r.path)
-        cap = _drive_worker_cap(kind, stage, cpu)
-        drive_sems[drv] = threading.Semaphore(cap)
-        drive_prio[drv] = _EXACT_STORAGE_PRIORITY.get(kind, 1)
-        if cap > max_cap:
-            max_cap = cap
-    pool_workers = min(max_cap, max(1, len(records)))
-    return pool_workers, drive_sems, drive_prio
-
-
-def _select_io_workers(records: List[FileRecord], stage: str) -> int:
-    """Adapt I/O thread concurrency to storage type (SSD/NVMe vs iSCSI/network vs mechanical HDD)."""
-    pool_workers, _, _ = _build_drive_io_plan(records, stage)
-    return pool_workers
+_MAX_IO_THREADS = 64  # ceiling across all devices together (I/O-bound threads, GIL released in read/hash)
 
 
 def _capture_fstat_ids(f, rec: FileRecord) -> None:
@@ -309,42 +281,33 @@ def find_exact_duplicates(
                     2,
                 )
 
-            # Sort fastest drives FIRST (SSD -> iSCSI/network -> HDD) + directory locality within each drive
-            header_workers, header_drive_sems, header_drive_prio = _build_drive_io_plan(to_header_check, "header")
-            to_header_check.sort(
-                key=lambda r: (
-                    header_drive_prio.get(os.path.splitdrive(str(r.path))[0].upper(), 1),
-                    str(r.path),
-                )
-            )
+            # Per-physical-device pull scheduling: every device (SSD, USB disk, NAS...) is read at the same
+            # time under its own concurrency cap, each in directory order -> total time ~ slowest device
+            cpu = os.cpu_count() or 4
+            header_sched = DeviceScheduler.build(to_header_check, lambda k: _drive_worker_cap(k, "header", cpu))
+            header_workers = header_sched.suggested_workers(_MAX_IO_THREADS)
 
             header_processed = cache_hits_prefix
             header_processed_bytes = cached_header_bytes
             last_progress_time = time.perf_counter()
 
-            task_queue: queue.Queue = queue.Queue(maxsize=4096)
             result_queue: queue.Queue = queue.Queue(maxsize=4096)
             stop_workers = threading.Event()
 
+            def _header_stop() -> bool:
+                return stop_workers.is_set() or bool(stop_check and stop_check())
+
             def _header_worker():
-                while not stop_workers.is_set():
-                    if stop_check and stop_check():
+                while True:
+                    got = header_sched.next(_header_stop)
+                    if got is None:
                         break
+                    rec, dev = got
                     try:
-                        rec = task_queue.get(timeout=0.05)
-                    except queue.Empty:
-                        continue
-                    if rec is None:
-                        break
-                    drv_sem = header_drive_sems.get(os.path.splitdrive(str(rec.path))[0].upper())
-                    try:
-                        if drv_sem is not None:
-                            drv_sem.acquire()
                         try:
                             res = _read_signature((rec, stop_check))
                         finally:
-                            if drv_sem is not None:
-                                drv_sem.release()
+                            header_sched.done(dev)
                     except Exception:
                         res = None
 
@@ -364,27 +327,6 @@ def find_exact_duplicates(
             for t in worker_threads:
                 t.start()
 
-            def _header_feeder():
-                for r in to_header_check:
-                    if stop_workers.is_set() or (stop_check and stop_check()):
-                        break
-                    while not stop_workers.is_set():
-                        if stop_check and stop_check():
-                            break
-                        try:
-                            task_queue.put(r, timeout=0.05)
-                            break
-                        except queue.Full:
-                            continue
-                for _ in range(header_workers):
-                    try:
-                        task_queue.put(None, timeout=0.1)
-                    except Exception:
-                        pass
-
-            feeder_thread = threading.Thread(target=_header_feeder, daemon=True, name="HeaderFeeder")
-            feeder_thread.start()
-
             try:
                 while header_processed < total_candidates:
                     if stop_check and stop_check():
@@ -393,7 +335,7 @@ def find_exact_duplicates(
                     try:
                         rec_size, res = result_queue.get(timeout=0.05)
                     except queue.Empty:
-                        if not any(t.is_alive() for t in worker_threads) and task_queue.empty() and result_queue.empty():
+                        if not any(t.is_alive() for t in worker_threads) and result_queue.empty():
                             break
                         continue
 
@@ -425,7 +367,6 @@ def find_exact_duplicates(
                         last_progress_time = now
             finally:
                 stop_workers.set()
-                feeder_thread.join(timeout=0.5)
                 for t in worker_threads:
                     t.join(timeout=0.5)
 
@@ -459,14 +400,10 @@ def find_exact_duplicates(
                     to_deep_check.append(rec)
 
         if to_deep_check and not (stop_check and stop_check()):
-            # Sort fastest drives FIRST (SSD -> iSCSI/network -> HDD) + directory locality for sequential reads
-            deep_workers, deep_drive_sems, deep_drive_prio = _build_drive_io_plan(to_deep_check, "deep")
-            to_deep_check.sort(
-                key=lambda r: (
-                    deep_drive_prio.get(os.path.splitdrive(str(r.path))[0].upper(), 1),
-                    str(r.path),
-                )
-            )
+            # Per-physical-device pull scheduling (see Stage 2): all devices stream concurrently
+            cpu = os.cpu_count() or 4
+            deep_sched = DeviceScheduler.build(to_deep_check, lambda k: _drive_worker_cap(k, "deep", cpu))
+            deep_workers = deep_sched.suggested_workers(_MAX_IO_THREADS)
 
             deep_processed = deep_cached_count
             deep_processed_bytes = deep_cached_bytes
@@ -480,30 +417,24 @@ def find_exact_duplicates(
                     3,
                 )
 
-            task_queue: queue.Queue = queue.Queue(maxsize=4096)
             result_queue: queue.Queue = queue.Queue(maxsize=4096)
             stop_workers = threading.Event()
 
+            def _deep_stop() -> bool:
+                return stop_workers.is_set() or bool(stop_check and stop_check())
+
             def _deep_worker():
                 mv = bytearray(STREAM_BUFFER_SIZE)
-                while not stop_workers.is_set():
-                    if stop_check and stop_check():
+                while True:
+                    got = deep_sched.next(_deep_stop)
+                    if got is None:
                         break
+                    rec, dev = got
                     try:
-                        rec = task_queue.get(timeout=0.05)
-                    except queue.Empty:
-                        continue
-                    if rec is None:
-                        break
-                    drv_sem = deep_drive_sems.get(os.path.splitdrive(str(rec.path))[0].upper())
-                    try:
-                        if drv_sem is not None:
-                            drv_sem.acquire()
                         try:
                             res = _compute_full_hash_worker(rec, mv, stop_check)
                         finally:
-                            if drv_sem is not None:
-                                drv_sem.release()
+                            deep_sched.done(dev)
                     except Exception:
                         res = None
 
@@ -523,27 +454,6 @@ def find_exact_duplicates(
             for t in worker_threads:
                 t.start()
 
-            def _deep_feeder():
-                for r in to_deep_check:
-                    if stop_workers.is_set() or (stop_check and stop_check()):
-                        break
-                    while not stop_workers.is_set():
-                        if stop_check and stop_check():
-                            break
-                        try:
-                            task_queue.put(r, timeout=0.05)
-                            break
-                        except queue.Full:
-                            continue
-                for _ in range(deep_workers):
-                    try:
-                        task_queue.put(None, timeout=0.1)
-                    except Exception:
-                        pass
-
-            feeder_thread = threading.Thread(target=_deep_feeder, daemon=True, name="DeepFeeder")
-            feeder_thread.start()
-
             try:
                 while deep_processed < total_deep_check:
                     if stop_check and stop_check():
@@ -552,7 +462,7 @@ def find_exact_duplicates(
                     try:
                         rec_size, res = result_queue.get(timeout=0.05)
                     except queue.Empty:
-                        if not any(t.is_alive() for t in worker_threads) and task_queue.empty() and result_queue.empty():
+                        if not any(t.is_alive() for t in worker_threads) and result_queue.empty():
                             break
                         continue
 
@@ -578,7 +488,6 @@ def find_exact_duplicates(
                         last_progress_time = now
             finally:
                 stop_workers.set()
-                feeder_thread.join(timeout=0.5)
                 for t in worker_threads:
                     t.join(timeout=0.5)
 

@@ -26,6 +26,7 @@ from dupeclean.core.hardware import (
     get_optimal_gpu_budgets,
 )
 from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.io_scheduler import DeviceScheduler
 from dupeclean.core.cache import (
     AsyncBatchWriter,
     CacheManager,
@@ -276,16 +277,12 @@ def extract_image_embeddings(
             uncached_total,
         )
 
-    # Pre-resolve per-drive capabilities, storage speed tier, and per-drive I/O concurrency caps once
-    _STORAGE_PRIORITY = {"ssd": 0, "unknown": 1, "iscsi": 2, "network": 2, "hdd": 3}
+    # Pre-resolve per-drive capabilities once; I/O concurrency is capped per PHYSICAL device below
     cpu_cnt = os.cpu_count() or 4
     drive_supports_fid: Dict[str, bool] = {}
     drive_has_l2: Dict[str, bool] = {}
-    drive_storage_kind: Dict[str, str] = {}
-    drive_semaphores: Dict[str, threading.Semaphore] = {}
     drive_vol_cache: Dict[str, int] = {}
     has_l2_index = bool(l2_index)
-    max_img_workers = 4
 
     for r in to_process:
         drv = os.path.splitdrive(str(r.path))[0].upper()
@@ -299,29 +296,18 @@ def extract_image_embeddings(
         else:
             drive_has_l2[drv] = False
 
-        kind = get_storage_kind(r.path)
-        drive_storage_kind[drv] = kind
-        if kind == "hdd":
-            drv_cap = 6
-        elif kind in ("iscsi", "network"):
-            drv_cap = min(12, max(6, cpu_cnt // 2))
-        else:
-            drv_cap = min(16, max(4, cpu_cnt))
-        drive_semaphores[drv] = threading.Semaphore(drv_cap)
-        if drv_cap > max_img_workers:
-            max_img_workers = drv_cap
 
-    # Sort fastest drives FIRST (SSD -> iSCSI/network -> HDD) and by directory locality within each drive:
-    # SSD drives finish rapidly and warm intra_l3 so duplicate copies on slower iSCSI/HDD drives resolve in 8 KB!
-    to_process.sort(
-        key=lambda r: (
-            _STORAGE_PRIORITY.get(
-                drive_storage_kind.get(os.path.splitdrive(str(r.path))[0].upper(), "unknown"),
-                1,
-            ),
-            str(r.path),
-        )
-    )
+    def _image_device_cap(kind: str) -> int:
+        if kind == "hdd":
+            return 6
+        if kind in ("iscsi", "network"):
+            return min(12, max(6, cpu_cnt // 2))
+        return min(16, max(4, cpu_cnt))
+
+    # Per-physical-device pull scheduler: SSD, USB disks and NAS are all read AT THE SAME TIME, each under its
+    # own cap and in directory order. Rotation staggers each device's starting point so mirrored backups read
+    # different halves first: every copy met later on the other device resolves via the 8 KB intra-L3 probe.
+    io_sched = DeviceScheduler.build(to_process, _image_device_cap, rotate=True)
 
     # Identify sizes repeated within this scan; intra_l3_sizes is populated dynamically ONLY after
     # copy #1 actually completes GPU inference, so copy #1 uses full sequential read-ahead (zero O_RANDOM penalty!)
@@ -350,8 +336,8 @@ def extract_image_embeddings(
     # Fallback pure-DCT spectral weight shape (1, 1, 16, 16)
     spectral_weight_rgb = (u16 + v16 + 1.0).pow(ALPHA).unsqueeze(0).unsqueeze(0)
 
-    # Pool scales to the fastest drive present while per-drive semaphores enforce exact HDD(6)/iSCSI(12)/SSD(16) caps
-    num_workers = min(max_img_workers, max(4, cpu_cnt), uncached_total)
+    # Enough threads to fill every device's slots at once (HDD 6 / iSCSI-network 12 / SSD 16), CPU-bounded
+    num_workers = io_sched.suggested_workers(max(4, cpu_cnt))
 
     if use_neural:
         budgets = get_optimal_gpu_budgets()
@@ -371,57 +357,62 @@ def extract_image_embeddings(
         name="AsyncImageCacheWriter",
     )
 
-    # Dynamic work-stealing batch cursor preserves directory locality while eliminating tail stragglers
-    next_idx = 0
-    idx_lock = threading.Lock()
-    work_batch = 16
+    def _producer_stop() -> bool:
+        return stop_event.is_set() or bool(stop_check and stop_check())
 
     def _worker_producer():
-        nonlocal next_idx
-        while not stop_event.is_set():
-            if stop_check and stop_check():
-                break
-            with idx_lock:
-                if next_idx >= uncached_total:
-                    return
-                start_i = next_idx
-                end_i = min(uncached_total, start_i + work_batch)
-                next_idx = end_i
-
-            for rec in to_process[start_i:end_i]:
-                if stop_event.is_set() or (stop_check and stop_check()):
-                    return
-                opened_ok = False
-                drv = os.path.splitdrive(str(rec.path))[0].upper()
-                supports_fid = drive_supports_fid.get(drv, False)
-                has_l2 = drive_has_l2.get(drv, False)
-                # Only probe 8 KB L3 when an embedding of this size ALREADY exists in SQLite or intra_l3
-                check_l3 = (rec.size in l3_known_sizes) or (rec.size in intra_l3_sizes)
-                drv_sem = drive_semaphores.get(drv)
-                # Tuple format: (rec, decoded_arr, is_tombstone, inline_emb_blob, stale_src_path)
+        while True:
+            got = io_sched.next(_producer_stop)
+            if got is None:
+                return
+            rec, dev_key = got
+            opened_ok = False
+            drv = os.path.splitdrive(str(rec.path))[0].upper()
+            supports_fid = drive_supports_fid.get(drv, False)
+            has_l2 = drive_has_l2.get(drv, False)
+            # Only probe 8 KB L3 when an embedding of this size ALREADY exists in SQLite or intra_l3
+            check_l3 = (rec.size in l3_known_sizes) or (rec.size in intra_l3_sizes)
+            # Tuple format: (rec, decoded_arr, is_tombstone, inline_emb_blob, stale_src_path)
+            try:
                 try:
-                    if drv_sem is not None:
-                        drv_sem.acquire()
-                    try:
-                        opener = _open_random_binary(rec.path, rec.size) if check_l3 else open(rec.path, "rb")
-                        with opener as f:
-                            opened_ok = True
-                            if supports_fid and (rec.volume_id == 0 or rec.file_id == 0):
-                                st = os.fstat(f.fileno())
-                                rec.volume_id = getattr(st, "st_dev", 0) or 0
-                                rec.file_id = getattr(st, "st_ino", 0) or 0
+                    opener = _open_random_binary(rec.path, rec.size) if check_l3 else open(rec.path, "rb")
+                    with opener as f:
+                        opened_ok = True
+                        if supports_fid and (rec.volume_id == 0 or rec.file_id == 0):
+                            st = os.fstat(f.fileno())
+                            rec.volume_id = getattr(st, "st_dev", 0) or 0
+                            rec.file_id = getattr(st, "st_ino", 0) or 0
 
-                            # Inline Tier 2 (L2): 0 bytes read from image body on moved/renamed files
-                            if has_l2 and rec.volume_id > 0 and rec.file_id > 0:
-                                l2_hit = l2_index.get((rec.volume_id, rec.file_id))
-                                if (
-                                    l2_hit is not None
-                                    and rec.size == l2_hit[1]
-                                    and abs(rec.mtime - l2_hit[2]) < 0.001
-                                ):
-                                    c_path, _, _, emb_blob, c_prefix = l2_hit
-                                    if c_prefix:
-                                        rec.prefix_hash = c_prefix
+                        # Inline Tier 2 (L2): 0 bytes read from image body on moved/renamed files
+                        if has_l2 and rec.volume_id > 0 and rec.file_id > 0:
+                            l2_hit = l2_index.get((rec.volume_id, rec.file_id))
+                            if (
+                                l2_hit is not None
+                                and rec.size == l2_hit[1]
+                                and abs(rec.mtime - l2_hit[2]) < 0.001
+                            ):
+                                c_path, _, _, emb_blob, c_prefix = l2_hit
+                                if c_prefix:
+                                    rec.prefix_hash = c_prefix
+                                item = (rec, None, False, emb_blob, c_path)
+                                while not stop_event.is_set():
+                                    if stop_check and stop_check():
+                                        return
+                                    try:
+                                        img_queue.put(item, timeout=0.05)
+                                        break
+                                    except queue.Full:
+                                        continue
+                                continue
+
+                        # Inline Tier 3 (L3): read at most 8 KB (Head 4 KB + Tail 4 KB) before full decode
+                        if check_l3:
+                            if rec.prefix_hash is None:
+                                rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
+                            if rec.prefix_hash:
+                                l3_hit = l3_index.get((rec.size, rec.prefix_hash))
+                                if l3_hit is not None:
+                                    c_path, emb_blob = l3_hit
                                     item = (rec, None, False, emb_blob, c_path)
                                     while not stop_event.is_set():
                                         if stop_check and stop_check():
@@ -432,16 +423,11 @@ def extract_image_embeddings(
                                         except queue.Full:
                                             continue
                                     continue
-
-                            # Inline Tier 3 (L3): read at most 8 KB (Head 4 KB + Tail 4 KB) before full decode
-                            if check_l3:
-                                if rec.prefix_hash is None:
-                                    rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
-                                if rec.prefix_hash:
-                                    l3_hit = l3_index.get((rec.size, rec.prefix_hash))
-                                    if l3_hit is not None:
-                                        c_path, emb_blob = l3_hit
-                                        item = (rec, None, False, emb_blob, c_path)
+                                if rec.size in dup_sizes:
+                                    with intra_l3_lock:
+                                        intra_emb = intra_l3.get((rec.size, rec.prefix_hash))
+                                    if intra_emb is not None:
+                                        item = (rec, None, False, intra_emb, None)
                                         while not stop_event.is_set():
                                             if stop_check and stop_check():
                                                 return
@@ -451,58 +437,43 @@ def extract_image_embeddings(
                                             except queue.Full:
                                                 continue
                                         continue
-                                    if rec.size in dup_sizes:
-                                        with intra_l3_lock:
-                                            intra_emb = intra_l3.get((rec.size, rec.prefix_hash))
-                                        if intra_emb is not None:
-                                            item = (rec, None, False, intra_emb, None)
-                                            while not stop_event.is_set():
-                                                if stop_check and stop_check():
-                                                    return
-                                                try:
-                                                    img_queue.put(item, timeout=0.05)
-                                                    break
-                                                except queue.Full:
-                                                    continue
-                                            continue
+                            f.seek(0)
+
+                        # Full decode on the SAME already-open handle (single bulk read avoids 4 KB loop)
+                        if rec.size <= _SINGLE_READ_IMAGE_THRESHOLD:
+                            raw_bytes = f.read(max(rec.size + 1, 8192))
+                            if len(raw_bytes) > rec.size:
+                                raw_bytes += f.read()
+                            if rec.prefix_hash is None:
+                                rec.prefix_hash = compute_prefix_hash_from_bytes(raw_bytes)
+                            arr = _decode_image_from_stream(io.BytesIO(raw_bytes), target_size=decode_size)
+                        else:
+                            if rec.prefix_hash is None:
+                                rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
                                 f.seek(0)
+                            arr = _decode_image_from_stream(f, target_size=decode_size)
+                finally:
+                    io_sched.done(dev_key)
+                item = (rec, arr, False, None, None)
+            except Exception as exc:
+                # Log real failure reason to logs/error.log without ever interrupting the batch
+                log_file_error(
+                    "IMAGES",
+                    "DECODE" if opened_ok else "READ",
+                    rec.path,
+                    f"{type(exc).__name__}: {exc}",
+                )
+                # Only write a permanent tombstone if the file opened and content decoding failed
+                item = (rec, None, opened_ok, None, None)
 
-                            # Full decode on the SAME already-open handle (single bulk read avoids 4 KB loop)
-                            if rec.size <= _SINGLE_READ_IMAGE_THRESHOLD:
-                                raw_bytes = f.read(max(rec.size + 1, 8192))
-                                if len(raw_bytes) > rec.size:
-                                    raw_bytes += f.read()
-                                if rec.prefix_hash is None:
-                                    rec.prefix_hash = compute_prefix_hash_from_bytes(raw_bytes)
-                                arr = _decode_image_from_stream(io.BytesIO(raw_bytes), target_size=decode_size)
-                            else:
-                                if rec.prefix_hash is None:
-                                    rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
-                                    f.seek(0)
-                                arr = _decode_image_from_stream(f, target_size=decode_size)
-                    finally:
-                        if drv_sem is not None:
-                            drv_sem.release()
-                    item = (rec, arr, False, None, None)
-                except Exception as exc:
-                    # Log real failure reason to logs/error.log without ever interrupting the batch
-                    log_file_error(
-                        "IMAGES",
-                        "DECODE" if opened_ok else "READ",
-                        rec.path,
-                        f"{type(exc).__name__}: {exc}",
-                    )
-                    # Only write a permanent tombstone if the file opened and content decoding failed
-                    item = (rec, None, opened_ok, None, None)
-
-                while not stop_event.is_set():
-                    if stop_check and stop_check():
-                        return
-                    try:
-                        img_queue.put(item, timeout=0.05)
-                        break
-                    except queue.Full:
-                        continue
+            while not stop_event.is_set():
+                if stop_check and stop_check():
+                    return
+                try:
+                    img_queue.put(item, timeout=0.05)
+                    break
+                except queue.Full:
+                    continue
 
     worker_threads: List[threading.Thread] = []
     for _ in range(num_workers):

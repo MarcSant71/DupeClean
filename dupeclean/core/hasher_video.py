@@ -40,6 +40,7 @@ from dupeclean.core.cache import (
     compute_prefix_hash_from_stream,
 )
 from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.io_scheduler import interleave_by_device
 from dupeclean.core.neural_backbone import (
     compute_hybrid_visual_embeddings,
     get_neural_backbone,
@@ -207,19 +208,9 @@ def extract_video_embeddings(
             all_embeddings = torch.cat(embeddings_list, dim=0)
         return valid_records, all_embeddings
 
-    # 3. Unified Stage 3: sort fastest drives FIRST (SSD -> iSCSI/network -> HDD) + directory locality
-    _STORAGE_PRIORITY = {"ssd": 0, "unknown": 1, "iscsi": 2, "network": 2, "hdd": 3}
-    _vid_drive_prio: Dict[str, int] = {}
-    for r in to_process:
-        drv = os.path.splitdrive(str(r.path))[0].upper()
-        if drv not in _vid_drive_prio:
-            _vid_drive_prio[drv] = _STORAGE_PRIORITY.get(get_storage_kind(r.path), 1)
-    to_process.sort(
-        key=lambda r: (
-            _vid_drive_prio.get(os.path.splitdrive(str(r.path))[0].upper(), 1),
-            str(r.path),
-        )
-    )
+    # 3. Unified Stage 3: interleave PHYSICAL devices (SSD, USB disks, NAS...) one file at a time, each device in
+    # directory order with a staggered start, so every device is decoded concurrently instead of one after another
+    to_process = interleave_by_device(to_process, rotate=True)
     uncached_total = len(to_process)
 
     if progress_callback:
@@ -614,7 +605,8 @@ def extract_video_embeddings(
             _flush_cpu_frame_batch()
 
     # 4. Crash-isolated embedded FFmpeg 8 (CUVID on RTX + multi-thread PyAV CPU fallback) inside ProcessPoolExecutor
-    cpu_paths: List[str] = [str(r.path) for r in decode_recs]
+    # Probe misses were appended after the direct list: re-interleave devices for the decode dispatch order
+    cpu_paths: List[str] = [str(r.path) for r in interleave_by_device(decode_recs, rotate=True)]
 
     def _tombstone_poison_path(p_str: str, reason: str = "Native decoder crash in isolated PyAV worker (tombstoned)") -> None:
         """Persist permanent tombstone for a verified crash-inducing poison video and log to error.log."""

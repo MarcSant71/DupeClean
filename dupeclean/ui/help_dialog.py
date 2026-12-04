@@ -575,7 +575,7 @@ class HelpDialog(QDialog):
             </p>
             <p>
                 <b>Hardware Scaling:</b> Maximizes sequential storage read throughput (up to NVMe limits) using pre-allocated 
-                <code>2 MB</code> streaming buffers (<code>buffering=0</code> with <code>readinto</code>, avoiding Python buffer overhead and chunk allocations), with concurrency tuned <b>per drive and storage type</b>: up to 16 threads (partial hashes) / 8 threads (full hashes) on SSD/NVMe, up to 12 / 6 on iSCSI/network storage, and 4 / 2 on mechanical HDDs.
+                <code>2 MB</code> streaming buffers (<code>buffering=0</code> with <code>readinto</code>, avoiding Python buffer overhead and chunk allocations), with concurrency tuned <b>per physical device and storage type</b> (all devices are read at the same time): up to 16 threads (partial hashes) / 8 threads (full hashes) on SSD/NVMe, up to 12 / 6 on iSCSI/network storage, and 4 / 2 on mechanical HDDs.
             </p>
         </div>
 
@@ -603,7 +603,7 @@ class HelpDialog(QDialog):
             &bull; <b>Local NVMe / SSD:</b> Highest throughput &mdash; typically hundreds to thousands of items/s (photos and small files).<br>
             &bull; <b>Mechanical HDD / External USB:</b> Moderate throughput &mdash; limited by disk seek latency and sequential bandwidth.<br>
             &bull; <b>NAS / iSCSI / Network Shares (SMB):</b> Lower throughput &mdash; affected by network round-trip latency (~5&ndash;15 ms per file open) and link speed.<br>
-            &bull; <b>Media &amp; File Size:</b> Large multi-gigabyte videos or archives naturally show lower <code>items/s</code> even while saturating your storage bandwidth. In mixed-drive scans, faster local SSDs are scanned first, so the rate updates automatically as processing moves to slower drives.
+            &bull; <b>Media &amp; File Size:</b> Large multi-gigabyte videos or archives naturally show lower <code>items/s</code> even while saturating your storage bandwidth. In multi-device scans, every physical device (SSD, USB disk, NAS, network share) is read at the same time under its own thread limit, so a slow device never holds the others back and the rate reflects their combined speed.
         </div>
         <div class="callout">
             <b>Why is my Disk read speed at 100% (~1–3+ GB/s) during Duplicate Files Stage 3?</b><br>
@@ -615,7 +615,7 @@ class HelpDialog(QDialog):
         </div>
         <div class="callout">
             <b>How does DupeClean adapt to different CPUs (e.g., 4-core laptops vs. Core i9 / Ryzen 9)?</b><br>
-            Worker allocation scales with <code>os.cpu_count()</code> and each drive's storage type: Exact Hashing uses up to <b>16 threads per SSD/NVMe</b> (4 per mechanical HDD), Image Decoding up to <b>16 threads per SSD</b> (6 per HDD), and Video Decoding runs in isolated worker processes &mdash; <b>6, 8 or 12</b> on RTX GPUs (by VRAM tier) or <b>2 to 12</b> (about half of the logical cores) on CPU &mdash; so Windows and the UI remain responsive.
+            Worker allocation scales with <code>os.cpu_count()</code> and each physical device's storage type (external USB disks count as mechanical HDDs): Exact Hashing uses up to <b>16 threads per SSD/NVMe</b> (4 per mechanical HDD), Image Decoding up to <b>16 threads per SSD</b> (6 per HDD), and Video Decoding runs in isolated worker processes &mdash; <b>6, 8 or 12</b> on RTX GPUs (by VRAM tier) or <b>2 to 12</b> (about half of the logical cores) on CPU &mdash; so Windows and the UI remain responsive.
         </div>
         <div class="callout">
             <b>Can DupeClean scan photos and videos without an NVIDIA RTX GPU?</b><br>

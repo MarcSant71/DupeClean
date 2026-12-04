@@ -201,6 +201,10 @@ def get_storage_kind(path: Path) -> str:
                         kind = "iscsi"
                     elif bus_type == 17:  # BusTypeNvme
                         kind = "ssd"
+                    elif bus_type in (4, 7, 13):  # BusType1394 / BusTypeUsb / BusTypeSd
+                        # USB/UASP bridges often reject the seek-penalty query; external enclosures are
+                        # overwhelmingly mechanical, and HDD-level concurrency is still safe for flash media.
+                        kind = "hdd"
                     else:
                         kind = "unknown"
                 else:
@@ -215,6 +219,81 @@ def get_storage_kind(path: Path) -> str:
         return kind
     except Exception:
         return "unknown"
+
+
+_DRIVE_DEVICE_KEY_CACHE: Dict[str, str] = {}
+
+
+def _network_server_of(drive: str) -> Optional[str]:
+    """Return the lowercase server name behind a mapped network drive letter ('Z:' -> 'nas'), or None."""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(len(buf))
+        if ctypes.windll.mpr.WNetGetConnectionW(drive, buf, ctypes.byref(size)) == 0:
+            remote = buf.value
+            if remote.startswith("\\\\"):
+                return remote[2:].split("\\", 1)[0].lower()
+    except Exception:
+        pass
+    return None
+
+
+def get_device_key(path: Path) -> str:
+    """
+    Identify the PHYSICAL device that serves `path`, so I/O can be scheduled per device instead of per
+    drive letter: two partitions of one disk share a key, while two USB disks or two NAS get distinct keys.
+    - local / USB / iSCSI volumes -> 'disk:<N>' (PhysicalDrive number)
+    - UNC paths and mapped drives -> 'net:<server>'
+    - anything undeterminable     -> 'drive:<letter>'
+    Cached per drive letter; requires no admin rights.
+    """
+    try:
+        p_str = str(path)
+        if p_str.startswith("\\\\") and not p_str.startswith("\\\\?\\"):
+            return "net:" + p_str[2:].split("\\", 1)[0].lower()
+        drive = _extract_drive_letter(path)
+        if not drive:
+            return "drive:?"
+        cached = _DRIVE_DEVICE_KEY_CACHE.get(drive)
+        if cached is not None:
+            return cached
+        key = "drive:" + drive
+        if os.name == "nt" and drive.endswith(":"):
+            if ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4:  # DRIVE_REMOTE
+                server = _network_server_of(drive)
+                if server:
+                    key = "net:" + server
+            else:
+                import ctypes.wintypes as wt
+
+                class _STORAGE_DEVICE_NUMBER(ctypes.Structure):
+                    _fields_ = [("DeviceType", wt.DWORD), ("DeviceNumber", wt.DWORD), ("PartitionNumber", wt.DWORD)]
+
+                k32 = ctypes.windll.kernel32
+                k32.CreateFileW.restype = wt.HANDLE
+                handle = k32.CreateFileW(f"\\\\.\\{drive}", 0, 0x00000001 | 0x00000002, None, 3, 0, None)
+                if handle and handle != wt.HANDLE(-1).value:
+                    try:
+                        num = _STORAGE_DEVICE_NUMBER()
+                        ret = wt.DWORD(0)
+                        if k32.DeviceIoControl(
+                            handle,
+                            0x002D1080,  # IOCTL_STORAGE_GET_DEVICE_NUMBER (FILE_ANY_ACCESS)
+                            None,
+                            0,
+                            ctypes.byref(num),
+                            ctypes.sizeof(num),
+                            ctypes.byref(ret),
+                            None,
+                        ):
+                            key = f"disk:{num.DeviceNumber}"
+                    finally:
+                        k32.CloseHandle(handle)
+        with _CACHE_LOCK:
+            _DRIVE_DEVICE_KEY_CACHE[drive] = key
+        return key
+    except Exception:
+        return "drive:" + (os.path.splitdrive(str(path))[0].upper() or "?")
 
 
 def is_solid_state_drive(path: Path) -> Optional[bool]:
