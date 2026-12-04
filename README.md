@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.8.1)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.9.0)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> Download the pre-built standalone package [**`DupeClean-v1.8.1-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest), extract with [7-Zip](https://www.7-zip.org/) or WinRAR, and run `DupeClean.exe` directly.
+> Download the pre-built standalone package [**`DupeClean-v1.9.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest), extract with [7-Zip](https://www.7-zip.org/) or WinRAR, and run `DupeClean.exe` directly.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -125,7 +125,7 @@ During file discovery, cache checks, and signature extraction (Stages 1–3), Du
 * **Local NVMe / SSD:** Highest throughput (hundreds to thousands of `items/s` on photos and small files).
 * **Mechanical HDD / External USB:** Moderate throughput bounded by mechanical seek latency and interface bandwidth.
 * **NAS / iSCSI / Network Shares (SMB):** Lower throughput due to network round-trip latency per file open and link speed.
-* **Mixed-Drive Scans & File Size:** DupeClean processes faster local SSDs before slower iSCSI/HDD drives, so the sliding-window rate adjusts within seconds as scanning moves between drives. Multi-gigabyte files and videos naturally show lower `items/s` even when saturating full disk or network bandwidth.
+* **Multi-Device Scans & File Size:** DupeClean reads every physical device in the scan (SSD, USB disk, NAS, network share) at the same time, each with its own thread limit, so a slow device never makes the others wait and the rate reflects their combined speed. Two letters on the same physical disk share one limit. Multi-gigabyte files and videos naturally show lower `items/s` even when saturating full disk or network bandwidth.
 
 #### *"Why can Disk read speed hit 100% during Duplicate Files Stage 3?"*
 To guarantee with 100% mathematical certainty that two files are identical bit-for-bit, their raw bytes must be streamed from physical storage into memory. DupeClean uses multi-threaded 2 MB streaming buffers (`buffering=0` + `readinto`) to keep sequential storage throughput saturated so this unavoidable reading phase finishes as fast as possible.
@@ -179,7 +179,7 @@ Traditional deduplicators are lightweight single-binary executables because they
 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
-1. Download [**`DupeClean-v1.8.1-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest) from the latest release.
+1. Download [**`DupeClean-v1.9.0-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest) from the latest release.
 2. Extract the archive using [7-Zip](https://www.7-zip.org/) or WinRAR.
 3. Launch **`DupeClean.exe`** directly. Everything (Python runtime, CUDA 12 libraries, and GPU models) is pre-bundled and runs out of the box.
 
