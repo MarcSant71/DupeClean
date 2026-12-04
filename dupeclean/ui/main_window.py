@@ -462,17 +462,18 @@ class MainWindow(QMainWindow):
         actions_layout.addWidget(self.btn_delete_perm)
         actions_layout.addWidget(self.btn_save)
 
-        top_bar_layout.addWidget(actions_container)
-        top_bar_layout.addStretch()
-
-        # Circular Help Button (?) - Aligned on the far right
+        # Circular Help Button (?) at the far right INSIDE the same action bar card
+        actions_layout.addStretch()
         self.btn_help = QPushButton("?")
         self.btn_help.setObjectName("helpButton")
         self.btn_help.setFixedSize(28, 28)
         self.btn_help.setToolTip("Help & Technical Documentation")
         self.btn_help.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_help.clicked.connect(self._open_help_dialog)
-        top_bar_layout.addWidget(self.btn_help)
+        actions_layout.addWidget(self.btn_help, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions_layout.addSpacing(6)
+
+        top_bar_layout.addWidget(actions_container, 1)
 
         right_layout.addLayout(top_bar_layout)
 

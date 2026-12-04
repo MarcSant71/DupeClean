@@ -1,5 +1,16 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.0
+- **All Drives Are Read at the Same Time (`io_scheduler.py`, `hasher_exact.py`, `hasher_image.py`, `hasher_video.py`):**
+  - Scans spanning several devices (internal SSD, USB disks, NAS / iSCSI, network shares) used to read them one after another. A new per-physical-device scheduler reads every device concurrently, each in folder order under its own thread limit, so a slow device never makes the others wait: total time approaches the slowest device instead of the sum of all of them.
+  - Devices are identified physically (disk number, or server for network shares): two partitions of one disk share a single limit, while two USB disks or two NAS units each get their own.
+  - Mirrored backups stay fast: each device starts at a different point of its list, so copies found later on the other device are still resolved from the 8 KB content probe instead of being read in full.
+  - Measured on an original + backup pair (iSCSI NAS + USB HDD, 24 GB of videos, Duplicate Files): **185 s → 128 s (1.45x)** with identical duplicate groups.
+- **USB Disks Detected Correctly (`scanner.py`):** external USB / FireWire / SD-card storage whose bridge hides the seek-penalty property was classified as "unknown" and given SSD-level concurrency; it is now treated as a mechanical HDD.
+- **Deterministic Similar Images/Videos Groups (`matcher.py`):** when two candidates tied as a group's leader, the winner depended on the order files finished reading, so repeated scans could group borderline files differently. Records are now put in a canonical order before grouping, so the same files always produce the same groups. Groups may differ slightly from v1.8.1 in these tie cases.
+- **Toolbar Polish (`main_window.py`, `theme.py`):** the action bar now spans the full width and includes the Help (?) button at its right end, so all top-bar controls live in a single card.
+- No cache changes: upgrading from v1.8.x keeps all cached signatures.
+
 ### What's New in v1.8.1
 - **Accurate In-App Help (`help_dialog.py`):** The Help window now describes the current engine — hybrid DINOv2-ViT-S/14 + YCbCr DCT embeddings, the real 4-stage (Duplicate Files) and 5-stage (images/videos) pipelines, NVDEC/CPU timestamp-accurate video sampling with rotation, letterbox crop and per-video watchdog, the HEIC thumbnail fast path, per-drive thread limits, 2 MB hash buffers — and measured first-scan throughput (~350+ images/s, ~8–10 videos/s on an RTX GPU) instead of outdated figures.
 - **Stable PyTorch Runtime:** The portable package is now built on the stable PyTorch 2.11.0 (CUDA 12.8) release instead of a nightly build, and no longer bundles the unused `torchvision` library. Requires NVIDIA driver 570 or newer (RTX 50 Series included).

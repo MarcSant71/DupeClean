@@ -375,9 +375,9 @@ class HelpDialog(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tabs.addTab(self._create_overview_tab(), "📘 Product Overview")
-        self.tabs.addTab(self._create_pipeline_tab(), "🔬 Technical Pipeline & Stages")
+        self.tabs.addTab(self._create_pipeline_tab(), "🔬 Technical Pipeline && Stages")
         self.tabs.addTab(self._create_modes_tab(), "🎯 Scan Modes")
-        self.tabs.addTab(self._create_shortcuts_tab(), "⌨️ Shortcuts & Tips")
+        self.tabs.addTab(self._create_shortcuts_tab(), "⌨️ Shortcuts && Tips")
         self.tabs.addTab(self._create_contact_tab(), "📬 Contact Information")
 
         layout.addWidget(self.tabs)
