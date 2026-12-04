@@ -99,7 +99,7 @@ QPushButton#dangerButton:disabled {
 }
 
 /* Circular Help Button (?) */
-QPushButton#helpButton {
+QPushButton#helpButton, QFrame#topActionBarContainer QPushButton#helpButton {
     background-color: #202024;
     border: 1px solid #3f3f46;
     border-radius: 14px;
@@ -113,12 +113,12 @@ QPushButton#helpButton {
     padding: 0px;
     text-align: center;
 }
-QPushButton#helpButton:hover {
+QPushButton#helpButton:hover, QFrame#topActionBarContainer QPushButton#helpButton:hover {
     background-color: #27272a;
     border-color: #38bdf8;
     color: #38bdf8;
 }
-QPushButton#helpButton:pressed {
+QPushButton#helpButton:pressed, QFrame#topActionBarContainer QPushButton#helpButton:pressed {
     background-color: #18181b;
     border-color: #0284c7;
     color: #0284c7;
