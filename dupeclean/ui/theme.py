@@ -123,6 +123,10 @@ QPushButton#helpButton:pressed, QFrame#topActionBarContainer QPushButton#helpBut
     border-color: #0284c7;
     color: #0284c7;
 }
+QFrame#topActionBarContainer QPushButton#helpButton[moreMenu="true"] {
+    font-size: 7px;
+    letter-spacing: 1px;
+}
 QPushButton#helpButton::menu-indicator {
     width: 0px;
     height: 0px;
