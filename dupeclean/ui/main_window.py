@@ -62,11 +62,11 @@ class ModeItemDelegate(QStyledItemDelegate):
 
 _CONFIRM_BTN_PLAIN = (
     "QPushButton { background-color: #3a3a3d; border: 1px solid #3a3a3d; color: #ffffff;"
-    " padding: 7px 16px; min-width: 110px; border-radius: 4px; font-weight: bold; }"
+    " padding: 7px 12px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
 )
 _CONFIRM_BTN_HIGHLIGHT = (
     "QPushButton { background-color: #f3f6fa; border: 2px solid #ffffff; color: #0067c0;"
-    " padding: 6px 15px; min-width: 110px; border-radius: 4px; font-weight: bold; }"
+    " padding: 6px 11px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
     "QPushButton:pressed { background-color: #e3e9f0; }"
 )
 

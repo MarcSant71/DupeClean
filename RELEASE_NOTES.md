@@ -2,6 +2,7 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 ### What's New in v1.9.5
 - **Closing During a Scan Stops It Gracefully (`main_window.py`):** clicking the window's close button while a scan, file action or cache clear is running now works like the **Stop** button: DupeClean stops the operation cleanly, shows *"DupeClean will close when it's done."*, and closes the window once it has finished. Previously the scan thread could be force-terminated after 2 seconds, which could freeze the app and leave nothing in the logs.
+- **Narrower Clear Cache Buttons (`main_window.py`):** the **Yes** / **No** buttons of the Clear Cache confirmation are slimmer so they fit the dialog better; colors are unchanged.
 - No changes to scanning results or caches: upgrading from v1.9.4 keeps all cached signatures.
 
 ### What's New in v1.9.4
