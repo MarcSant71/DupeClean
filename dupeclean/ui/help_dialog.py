@@ -749,6 +749,12 @@ class HelpDialog(QDialog):
                 so repeated scans run much faster.
             </p>
             <p>
+                The cache cleans itself: files deleted or moved through DupeClean are dropped immediately, and after each
+                completed scan the entries of files (or whole scanned folders) that no longer exist are removed and the
+                database file is compacted when enough space was freed. Folders on a disconnected USB drive or an offline
+                NAS are kept, so their signatures are still there when the drive comes back.
+            </p>
+            <p>
                 Use <b>Clear Cache</b> in the bottom-left sidebar when you want to free cache disk space (for example, after
                 scanning large temporary folders that were later deleted) or force a full recomputation from scratch.
                 Your saved folder lists and preferences are always preserved.

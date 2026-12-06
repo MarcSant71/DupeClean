@@ -1,5 +1,11 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.2
+- **Cache Follows Deleted Folders (`cache.py`):** when a scanned folder is deleted outside DupeClean (for example in Windows Explorer) while its drive or share is still connected, the next completed scan of that mode now removes all of its cache entries. Folders on a disconnected USB drive or offline NAS are still kept untouched.
+- **Database Shrinks After Deleting Duplicates (`cache.py`):** the space check that compacts the database (VACUUM when at least 25% of the file is free) now runs after every completed scan, not only when that scan itself found stale entries, so the file shrinks after duplicates are deleted or moved through the app.
+- **Help & README:** describe the automatic cache cleanup.
+- No changes to scanning results or cached signatures: upgrading from v1.9.1 keeps all caches.
+
 ### What's New in v1.9.1
 - **Real Read Speed on the Status Line (`io_stats.py`, `main_window.py`):** every stage that shows `items/s` now also shows the read speed, e.g. `~ 10 items/s · 97 MB/s`, in all scan modes. It is the data DupeClean actually reads — measured by Windows for the scan process and its video decoder processes, the same figure Task Manager shows — so a partial hash counts 8 KB, not the file size. When `MB/s` sits at your drive's or network's maximum, a low `items/s` simply means larger files, not a slowdown.
 - **Help & README:** explain the new `MB/s` figure (reads from the Windows file cache count; folder-listing metadata read by Windows itself does not).
