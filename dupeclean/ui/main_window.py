@@ -71,21 +71,24 @@ _CONFIRM_BTN_HIGHLIGHT = (
 )
 
 
-class _HighlightSwapOnHover(QObject):
-    """While the mouse is over `hovered`, it takes the highlighted look and `other` turns plain."""
+class _HighlightFollowsHover(QObject):
+    """Windows-prompt style: the button under the mouse is highlighted, the others plain.
+    The default button keeps its highlight only until the mouse first enters one of the buttons;
+    after that, leaving them leaves nothing highlighted."""
 
-    def __init__(self, hovered, other, parent=None):
+    def __init__(self, buttons, parent=None):
         super().__init__(parent)
-        self._hovered, self._other = hovered, other
+        self._buttons = list(buttons)
+        for btn in self._buttons:
+            btn.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self._hovered:
+        if obj in self._buttons:
             if event.type() == QEvent.Type.Enter:
-                self._hovered.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
-                self._other.setStyleSheet(_CONFIRM_BTN_PLAIN)
+                for btn in self._buttons:
+                    btn.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT if btn is obj else _CONFIRM_BTN_PLAIN)
             elif event.type() == QEvent.Type.Leave:
-                self._hovered.setStyleSheet(_CONFIRM_BTN_PLAIN)
-                self._other.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
+                obj.setStyleSheet(_CONFIRM_BTN_PLAIN)
         return False
 
 
@@ -937,11 +940,10 @@ class MainWindow(QMainWindow):
         btn_clear = box.addButton("Yes", QMessageBox.ButtonRole.DestructiveRole)
         btn_cancel = box.addButton("No", QMessageBox.ButtonRole.RejectRole)
         # Same look as the Windows confirmation prompts: plain dark "Yes", highlighted default "No".
-        # Hovering "Yes" moves the highlight to it, so only one button looks selected at a time.
+        # The highlight then follows the mouse: only the hovered button lights up, none once it leaves.
         btn_clear.setStyleSheet(_CONFIRM_BTN_PLAIN)
         btn_cancel.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
-        swap = _HighlightSwapOnHover(btn_clear, btn_cancel, box)
-        btn_clear.installEventFilter(swap)
+        _HighlightFollowsHover((btn_clear, btn_cancel), box)
         # "No" is preselected: Enter or Esc keep the cache, clearing needs an explicit click on "Yes".
         box.setDefaultButton(btn_cancel)
         box.setEscapeButton(btn_cancel)
