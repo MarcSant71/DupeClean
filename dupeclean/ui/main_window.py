@@ -13,14 +13,13 @@ from pathlib import Path
 from typing import Deque, Dict, Any, List, Optional, Tuple
 import send2trash
 
-from PySide6.QtCore import Qt, Slot, QTimer, QSize, QUrl, QRectF
+from PySide6.QtCore import Qt, Slot, QTimer, QSize, QUrl, QRectF, QPoint
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QFont, QPen, QColor, QDesktopServices, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QListWidget,
     QListWidgetItem, QPushButton, QLabel, QSlider, QProgressBar,
     QMessageBox, QFileDialog, QSplitter, QFrame, QSizePolicy, QMenu,
     QApplication, QStyledItemDelegate, QStyle, QStyleOptionViewItem,
-    QStackedWidget
 )
 
 from dupeclean import __version__
@@ -359,65 +358,6 @@ class MainWindow(QMainWindow):
 
         sidebar_layout.addStretch()
 
-        # Cache Management (Inline Swap Card - zero modal popups)
-        self.cache_stack = QStackedWidget()
-        self.cache_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-
-        self.btn_clear_cache = QPushButton("🧹 Clear Cache")
-        self.btn_clear_cache.setStyleSheet(
-            "QPushButton { background-color: #202024; border: 1px solid #2e2e33; color: #a1a1aa; font-size: 13px; padding: 7px; border-radius: 4px; }"
-            "QPushButton:hover { background-color: #27272a; color: #f43f5e; border-color: #f43f5e; }"
-            "QPushButton:disabled { background-color: #18181b; border: 1px solid #27272a; color: #52525b; }"
-        )
-        self.btn_clear_cache.setToolTip("Clears the persistent hash and embedding cache.")
-        self.btn_clear_cache.clicked.connect(self._clear_cache_prompt)
-
-        cache_confirm_card = QFrame()
-        cache_confirm_card.setObjectName("cacheConfirmCard")
-        cache_confirm_card.setStyleSheet(
-            "#cacheConfirmCard { background-color: #202024; border: 1px solid #3f3f46; border-radius: 4px; }"
-        )
-        confirm_layout = QVBoxLayout(cache_confirm_card)
-        confirm_layout.setContentsMargins(8, 7, 8, 7)
-        confirm_layout.setSpacing(6)
-
-        lbl_confirm = QLabel(
-            "<span style='font-size:13px; font-weight:600; color:#e4e4e7;'>Clear Cache</span>"
-            "<br><span style='font-size:11px; color:#a1a1aa;'>Are You Sure?</span>"
-        )
-        lbl_confirm.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_confirm.setStyleSheet("background: transparent; border: none;")
-        confirm_layout.addWidget(lbl_confirm)
-
-        confirm_btns = QHBoxLayout()
-        confirm_btns.setContentsMargins(0, 0, 0, 0)
-        confirm_btns.setSpacing(6)
-
-        self.btn_cache_yes = QPushButton("Yes")
-        self.btn_cache_yes.setStyleSheet(
-            "QPushButton { background-color: #27272a; border: 1px solid #3f3f46; color: #a1a1aa; font-size: 11px; padding: 4px 8px; border-radius: 4px; }"
-            "QPushButton:hover { background-color: #f43f5e; border-color: #f43f5e; color: #ffffff; }"
-            "QPushButton:focus { border-color: #f43f5e; color: #f43f5e; }"
-            "QPushButton:disabled { background-color: #18181b; border-color: #27272a; color: #52525b; }"
-        )
-        self.btn_cache_yes.clicked.connect(self._execute_inline_cache_clear)
-
-        self.btn_cache_no = QPushButton("No")
-        self.btn_cache_no.setStyleSheet(
-            "QPushButton { background-color: #27272a; border: 1px solid #38bdf8; color: #ffffff; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 4px; }"
-            "QPushButton:hover { background-color: #3f3f46; border-color: #38bdf8; color: #ffffff; }"
-            "QPushButton:disabled { background-color: #18181b; border-color: #27272a; color: #52525b; }"
-        )
-        self.btn_cache_no.clicked.connect(lambda: self.cache_stack.setCurrentIndex(0))
-
-        confirm_btns.addWidget(self.btn_cache_yes)
-        confirm_btns.addWidget(self.btn_cache_no)
-        confirm_layout.addLayout(confirm_btns)
-
-        self.cache_stack.addWidget(self.btn_clear_cache)
-        self.cache_stack.addWidget(cache_confirm_card)
-        sidebar_layout.addWidget(self.cache_stack)
-
         self.sidebar_widget = sidebar_widget
         main_h_layout.addWidget(self.sidebar_widget)
 
@@ -501,8 +441,23 @@ class MainWindow(QMainWindow):
         actions_layout.addWidget(self.btn_delete_perm)
         actions_layout.addWidget(self.btn_save)
 
-        # Circular Help Button (?) at the far right INSIDE the same action bar card
+        # Circular "More" (⋯) menu and Help (?) buttons at the far right INSIDE the same action bar card.
+        # Rarely used maintenance actions live in the ⋯ menu, away from the everyday controls.
         actions_layout.addStretch()
+        self.btn_more = QPushButton("•••")
+        self.btn_more.setObjectName("helpButton")
+        self.btn_more.setProperty("moreMenu", True)
+        self.btn_more.setFixedSize(28, 28)
+        self.btn_more.setToolTip("More options")
+        self.btn_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        menu_more = QMenu(self)
+        self.act_clear_cache = menu_more.addAction("Clear Cache…", self._clear_cache_prompt)
+        self.act_clear_cache.setToolTip("Deletes all saved hashes and embeddings; the next scan recomputes everything.")
+        self._menu_more = menu_more
+        self.btn_more.clicked.connect(self._show_more_menu)
+        actions_layout.addWidget(self.btn_more, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions_layout.addSpacing(4)
+
         self.btn_help = QPushButton("?")
         self.btn_help.setObjectName("helpButton")
         self.btn_help.setFixedSize(28, 28)
@@ -740,9 +695,7 @@ class MainWindow(QMainWindow):
 
         self.btn_scan.setEnabled(has_folders and not is_busy)
         self.btn_stop.setEnabled(is_busy)
-        self.btn_clear_cache.setEnabled(not is_busy)
-        if is_busy and hasattr(self, "cache_stack"):
-            self.cache_stack.setCurrentIndex(0)
+        self.act_clear_cache.setEnabled(not is_busy)
         self.sidebar_modes.setEnabled(not is_busy)
         self.slider_sim.setEnabled(not is_busy)
         self.folder_panel.setEnabled(not is_busy)
@@ -901,6 +854,13 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _show_more_menu(self):
+        """Open the ⋯ menu below its button, right-aligned so it opens inward instead of past the window edge."""
+        menu, btn = self._menu_more, self.btn_more
+        width = menu.sizeHint().width()
+        pos = btn.mapToGlobal(QPoint(btn.width() - width, btn.height() + 4))
+        menu.popup(pos)
+
     def _clear_cache_prompt(self):
         if (
             (self.worker and self.worker.isRunning())
@@ -909,10 +869,60 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        self.btn_cache_yes.setEnabled(True)
-        self.btn_cache_no.setEnabled(True)
-        self.cache_stack.setCurrentIndex(1)
-        self.btn_cache_no.setFocus()
+        try:
+            cache = CacheManager()
+            stats = cache.get_stats()
+            db_bytes = sum(
+                os.path.getsize(f) for f in (str(cache.db_path), str(cache.db_path) + "-wal") if os.path.exists(f)
+            )
+        except Exception:
+            stats, db_bytes = None, 0
+
+        if stats is not None:
+            counts = [
+                (stats.get("exact_count", 0), "File hashes"),
+                (stats.get("images_count", 0), "Image signatures"),
+                (stats.get("videos_count", 0), "Video signatures"),
+            ]
+            if not any(n for n, _ in counts):
+                QMessageBox.information(self, "Clear Cache", "The cache is already empty.")
+                return
+            lines = [f"{label}: <b>{n:,}</b>" for n, label in counts if n]
+            lines.append(f"Database size: <b>{format_size(db_bytes)}</b>")
+            details = "<p>" + "<br>".join(lines) + "</p>"
+        else:
+            details = ""
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Clear Cache")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            "<b>Delete all saved hashes and embeddings?</b>"
+            f"{details}"
+            "<p>The cache is what makes rescans fast: the next scan of each folder will read and "
+            "recompute every file again, which can take hours on large libraries or network drives.</p>"
+            "<p>There's usually no need to do this. DupeClean cleans up deleted and moved files on its own. "
+            "Your folder lists and preferences won't be affected.</p>"
+        )
+        btn_clear = box.addButton("Yes", QMessageBox.ButtonRole.DestructiveRole)
+        btn_cancel = box.addButton("No", QMessageBox.ButtonRole.RejectRole)
+        btn_clear.setStyleSheet(
+            "QPushButton { background-color: #be123c; border: 1px solid #e11d48; color: #ffffff; font-weight: 600; }"
+            "QPushButton:hover { background-color: #e11d48; border-color: #f43f5e; }"
+        )
+        btn_cancel.setStyleSheet(
+            "QPushButton { background-color: #15803d; border: 1px solid #16a34a; color: #ffffff; font-weight: 600; }"
+            "QPushButton:hover { background-color: #16a34a; border-color: #22c55e; }"
+            "QPushButton:focus { border: 2px solid #86efac; }"
+        )
+        # "No" is preselected: Enter or Esc keep the cache, clearing needs an explicit click on "Yes".
+        box.setDefaultButton(btn_cancel)
+        box.setEscapeButton(btn_cancel)
+        btn_cancel.setFocus()
+        box.exec()
+        if box.clickedButton() is btn_clear:
+            self._execute_cache_clear()
 
     def _stop_maintenance_worker(self):
         """Abort any background post-scan cache pruning before starting a new scan, clear, or closing."""
@@ -941,28 +951,27 @@ class MainWindow(QMainWindow):
         self._maintenance_worker = mw
         mw.start()
 
-    def _execute_inline_cache_clear(self):
+    def _execute_cache_clear(self):
         if getattr(self, "cache_worker", None) and self.cache_worker.isRunning():
             return
         self._stop_maintenance_worker()
-        self.btn_cache_yes.setEnabled(False)
-        self.btn_cache_no.setEnabled(False)
+        self.act_clear_cache.setEnabled(False)
+        self.lbl_status.setText("Clearing cache...")
 
         self.cache_worker = CacheClearWorker(parent=self)
 
         def _on_finished(success: bool, error_msg: str):
             self.cache_worker = None
-            self.btn_cache_yes.setEnabled(True)
-            self.btn_cache_no.setEnabled(True)
-            self.cache_stack.setCurrentIndex(0)
+            self._sync_controls_state()
             if success:
-                self.btn_clear_cache.setText("✓ Cache Cleared")
-                QTimer.singleShot(1500, lambda: self.btn_clear_cache.setText("🧹 Clear Cache"))
+                self.lbl_status.setText("Cache cleared. The next scan will recompute all files.")
             else:
+                self.lbl_status.setText("Could not clear cache.")
                 QMessageBox.critical(self, "Error Clearing Cache", f"Could not clear cache:\n{error_msg}")
 
         self.cache_worker.finished_clear.connect(_on_finished)
         self.cache_worker.start()
+        self._sync_controls_state()
 
     def _start_scan(self):
         scan_paths = self.folder_panel.get_scan_paths()

@@ -755,9 +755,10 @@ class HelpDialog(QDialog):
                 NAS are kept, so their signatures are still there when the drive comes back.
             </p>
             <p>
-                Use <b>Clear Cache</b> in the bottom-left sidebar when you want to free cache disk space (for example, after
-                scanning large temporary folders that were later deleted) or force a full recomputation from scratch.
-                Your saved folder lists and preferences are always preserved.
+                You normally never need to clear it. For troubleshooting (for example, a database damaged by a power loss),
+                to forget a drive you will never reconnect, or to force a full recomputation, use
+                <b>⋯ &rarr; Clear Cache&hellip;</b> at the right end of the top action bar; it shows how many signatures will
+                be lost before asking for confirmation. Your saved folder lists and preferences are always preserved.
             </p>
             <p>
                 <i>Note: Clearing the cache removes all saved signatures, so the next scan on existing files will be slower
