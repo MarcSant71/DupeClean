@@ -1,5 +1,10 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.1
+- **Real Read Speed on the Status Line (`io_stats.py`, `main_window.py`):** every stage that shows `items/s` now also shows the read speed, e.g. `~ 10 items/s · 97 MB/s`, in all scan modes. It is the data DupeClean actually reads — measured by Windows for the scan process and its video decoder processes, the same figure Task Manager shows — so a partial hash counts 8 KB, not the file size. When `MB/s` sits at your drive's or network's maximum, a low `items/s` simply means larger files, not a slowdown.
+- **Help & README:** explain the new `MB/s` figure (reads from the Windows file cache count; folder-listing metadata read by Windows itself does not).
+- No changes to scanning results or caches: upgrading from v1.9.0 keeps all cached signatures.
+
 ### What's New in v1.9.0
 - **All Drives Are Read at the Same Time (`io_scheduler.py`, `hasher_exact.py`, `hasher_image.py`, `hasher_video.py`):**
   - Scans spanning several devices (internal SSD, USB disks, NAS / iSCSI, network shares) used to read them one after another. A new per-physical-device scheduler reads every device concurrently, each in folder order under its own thread limit, so a slow device never makes the others wait: total time approaches the slowest device instead of the sum of all of them.
