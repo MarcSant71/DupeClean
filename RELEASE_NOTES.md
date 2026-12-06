@@ -2,6 +2,7 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 ### What's New in v1.9.4
 - **Clear Cache Confirmation Polish (`main_window.py`):** the Yes/No buttons now look like Windows confirmation prompts: a plain dark **Yes** and a highlighted, preselected **No**. Hovering **Yes** moves the highlight to it, so only one button ever looks selected. Labels are bold and the dialog text was reworded.
+- **Disabled Menu Items Look Disabled (`theme.py`):** menu entries that cannot be used right now, such as **⋯ → Clear Cache…** during a scan, are shown in grey and no longer highlight on hover.
 - No changes to scanning results or caches: upgrading from v1.9.3 keeps all cached signatures.
 
 ### What's New in v1.9.3
