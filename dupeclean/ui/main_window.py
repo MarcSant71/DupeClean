@@ -69,6 +69,12 @@ _CONFIRM_BTN_HIGHLIGHT = (
     " padding: 6px 11px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
     "QPushButton:pressed { background-color: #e3e9f0; }"
 )
+# Highlight for a destructive choice (e.g. "Yes" on Clear Cache): Windows red instead of white.
+_CONFIRM_BTN_DANGER = (
+    "QPushButton { background-color: #c42b1c; border: 2px solid #e0584a; color: #ffffff;"
+    " padding: 6px 11px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
+    "QPushButton:pressed { background-color: #a32315; }"
+)
 
 
 class _HighlightFollowsHover(QObject):
@@ -76,9 +82,10 @@ class _HighlightFollowsHover(QObject):
     The default button keeps its highlight only until the mouse first enters one of the buttons;
     after that, leaving them leaves nothing highlighted."""
 
-    def __init__(self, buttons, parent=None):
+    def __init__(self, buttons, parent=None, highlights=None):
         super().__init__(parent)
         self._buttons = list(buttons)
+        self._highlights = highlights or {}
         for btn in self._buttons:
             btn.installEventFilter(self)
 
@@ -86,7 +93,9 @@ class _HighlightFollowsHover(QObject):
         if obj in self._buttons:
             if event.type() == QEvent.Type.Enter:
                 for btn in self._buttons:
-                    btn.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT if btn is obj else _CONFIRM_BTN_PLAIN)
+                    btn.setStyleSheet(
+                        self._highlights.get(btn, _CONFIRM_BTN_HIGHLIGHT) if btn is obj else _CONFIRM_BTN_PLAIN
+                    )
             elif event.type() == QEvent.Type.Leave:
                 obj.setStyleSheet(_CONFIRM_BTN_PLAIN)
         return False
@@ -943,7 +952,7 @@ class MainWindow(QMainWindow):
         # The highlight then follows the mouse: only the hovered button lights up, none once it leaves.
         btn_clear.setStyleSheet(_CONFIRM_BTN_PLAIN)
         btn_cancel.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
-        _HighlightFollowsHover((btn_clear, btn_cancel), box)
+        _HighlightFollowsHover((btn_clear, btn_cancel), box, highlights={btn_clear: _CONFIRM_BTN_DANGER})
         # "No" is preselected: Enter or Esc keep the cache, clearing needs an explicit click on "Yes".
         box.setDefaultButton(btn_cancel)
         box.setEscapeButton(btn_cancel)
