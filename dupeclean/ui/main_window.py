@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from dupeclean import __version__
 from dupeclean.core.error_logger import get_scan_error_count, reset_scan_error_count
+from dupeclean.core.io_stats import ProcessReadMeter
 from dupeclean.core.models import ScanMode, DuplicateGroup, FileRecord
 from dupeclean.core.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from dupeclean.core.cache import CacheManager
@@ -61,17 +62,24 @@ class ModeItemDelegate(QStyledItemDelegate):
 
 
 class StageRateTracker:
-    """Sliding-window items/sec tracker for scan stages (O(1) per UI tick, zero scan overhead)."""
+    """
+    Sliding-window items/sec AND read MB/s tracker for scan stages (O(1) per UI tick, zero scan overhead).
+    Bytes come from OS I/O accounting of the scan process and its decoder children (core.io_stats), so the
+    MB/s figure is the real read rate for every mode and stage, e.g. a saturated NAS shows ~97 MB/s even
+    while large photos keep items/s low.
+    """
 
     def __init__(self, window_seconds: float = 4.0, min_elapsed: float = 0.5):
         self.window_seconds = window_seconds
         self.min_elapsed = min_elapsed
         self._stage_key: Optional[Tuple[int, str]] = None
-        self._samples: Deque[Tuple[float, int]] = deque()
+        self._samples: Deque[Tuple[float, int, Optional[int]]] = deque()
+        self.last_bytes_rate: Optional[float] = None
 
     def reset(self) -> None:
         self._stage_key = None
         self._samples.clear()
+        self.last_bytes_rate = None
 
     @staticmethod
     def _phase_key(msg: str) -> str:
@@ -84,8 +92,13 @@ class StageRateTracker:
         msg: str,
         current: int,
         now: Optional[float] = None,
+        read_bytes: Optional[int] = None,
     ) -> Optional[float]:
-        """Record a progress tick and return sliding-window items/sec, or None during warmup/Stage 4."""
+        """
+        Record a progress tick and return sliding-window items/sec, or None during warmup/Stage 4.
+        When `read_bytes` (monotonic total bytes read) is given, `last_bytes_rate` holds bytes/sec.
+        """
+        self.last_bytes_rate = None
         # Stage 4 (matrix similarity clustering) tracks block comparisons rather than individual files
         if stage_num <= 0 or stage_num > 3 or current < 0:
             self.reset()
@@ -97,21 +110,25 @@ class StageRateTracker:
         if key != self._stage_key or not self._samples or current < self._samples[-1][1]:
             self._stage_key = key
             self._samples.clear()
-            self._samples.append((t, current))
+            self._samples.append((t, current, read_bytes))
             return None
 
         if t > self._samples[-1][0] or current > self._samples[-1][1]:
-            self._samples.append((t, current))
+            self._samples.append((t, current, read_bytes))
 
         # Keep the newest sample at or before (t - window_seconds) so the window never collapses on brief pauses
         cutoff = t - self.window_seconds
         while len(self._samples) > 2 and self._samples[1][0] <= cutoff:
             self._samples.popleft()
 
-        oldest_t, oldest_c = self._samples[0]
+        oldest_t, oldest_c, oldest_b = self._samples[0]
         dt = t - oldest_t
+        if dt < self.min_elapsed:
+            return None
+        if read_bytes is not None and oldest_b is not None and read_bytes >= oldest_b:
+            self.last_bytes_rate = (read_bytes - oldest_b) / dt
         dc = current - oldest_c
-        if dt < self.min_elapsed or dc <= 0:
+        if dc <= 0:
             return None
         return dc / dt
 
@@ -122,6 +139,27 @@ class StageRateTracker:
         if rate >= 0.1:
             return f"{rate:.1f} items/s"
         return f"{rate:.2f} items/s"
+
+    @staticmethod
+    def format_bytes_rate(bps: float) -> str:
+        """Same binary units as format_size (1 MB = 1024 KB), matching the sizes shown in the stage message."""
+        mb = bps / (1024.0 * 1024.0)
+        if mb >= 1024.0:
+            return f"{mb / 1024.0:.2f} GB/s"
+        if mb >= 100.0:
+            return f"{int(round(mb)):,} MB/s"
+        if mb >= 1.0:
+            return f"{mb:.1f} MB/s"
+        return f"{bps / 1024.0:.0f} KB/s"
+
+    def suffix(self, rate: Optional[float]) -> str:
+        """Status-line suffix: ' ~ 10 items/s · 97 MB/s' (either part may be missing during warmup)."""
+        parts = []
+        if rate is not None:
+            parts.append(self.format_rate(rate))
+        if self.last_bytes_rate is not None:
+            parts.append(self.format_bytes_rate(self.last_bytes_rate))
+        return (" ~ " + " · ".join(parts)) if parts else ""
 
 
 class MainWindow(QMainWindow):
@@ -144,6 +182,7 @@ class MainWindow(QMainWindow):
         self._is_busy: bool = False
         self._sidebar_collapsed: bool = False
         self._stage_rate_tracker = StageRateTracker()
+        self._read_meter = ProcessReadMeter()  # real bytes read by the scan (+ video decoder children)
 
         self.setWindowIcon(self._create_app_icon())
         self.setWindowTitle(f"DupeClean - GPU-Powered Duplicate File Finder - v{__version__}")
@@ -1023,8 +1062,10 @@ class MainWindow(QMainWindow):
 
         # Include the final results assembly stage for full consistency with the All Stages bar
         display_total_stages = total_stages + 1 if total_stages > 0 else total_stages
-        rate = self._stage_rate_tracker.update(stage_num, msg, current)
-        rate_suffix = f" ~ {StageRateTracker.format_rate(rate)}" if rate is not None else ""
+        rate = self._stage_rate_tracker.update(
+            stage_num, msg, current, read_bytes=self._read_meter.total_read_bytes()
+        )
+        rate_suffix = self._stage_rate_tracker.suffix(rate)
         self.lbl_status.setText(f"Stage {stage_num}/{display_total_stages}: {msg}{rate_suffix}")
 
         # 1. Current Stage Progress

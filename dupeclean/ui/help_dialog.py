@@ -595,9 +595,13 @@ class HelpDialog(QDialog):
             &bull; <b>Full Hashes (Stage 3):</b> Only larger files (&gt; 256 KB) whose 8 KB partial hashes match are streamed in full via <code>xxHash64</code> for absolute verification.
         </div>
         <div class="callout">
-            <b>What does the live <code>items/s</code> rate on the Stage status line indicate?</b><br>
+            <b>What do the live <code>items/s</code> and <code>MB/s</code> rates on the Stage status line indicate?</b><br>
             During file discovery, cache checks, and signature extraction (Stages 1&ndash;3), DupeClean displays a live
-            <b>4-second sliding-window throughput rate</b> (<code>items/s</code>) directly on the status line. Because
+            <b>4-second sliding-window throughput</b> directly on the status line, for example
+            <code>~ 10 items/s &middot; 97 MB/s</code>. <code>MB/s</code> is the data DupeClean actually reads, including its
+            video decoder processes (the same figure Task Manager shows per process; reads served from the Windows file
+            cache count too, while folder-listing metadata read by Windows itself does not). When <code>MB/s</code> stays
+            near your drive's or network's maximum, a low <code>items/s</code> just means larger files, not a slowdown. Because
             cold scans are primarily bound by storage I/O and media decoding, this rate naturally reflects the underlying
             storage hardware and file characteristics:<br>
             &bull; <b>Local NVMe / SSD:</b> Highest throughput &mdash; typically hundreds to thousands of items/s (photos and small files).<br>
