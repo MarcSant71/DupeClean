@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Deque, Dict, Any, List, Optional, Tuple
 import send2trash
 
-from PySide6.QtCore import Qt, Slot, QTimer, QSize, QUrl, QRectF, QPoint
+from PySide6.QtCore import Qt, Slot, QTimer, QSize, QUrl, QRectF, QPoint, QObject, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QFont, QPen, QColor, QDesktopServices, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QListWidget,
@@ -58,6 +58,35 @@ class ModeItemDelegate(QStyledItemDelegate):
             pill_y = float(option.rect.top() + (option.rect.height() - pill_height) / 2.0)
             painter.drawRoundedRect(QRectF(pill_x, pill_y, pill_width, pill_height), 1.5, 1.5)
             painter.restore()
+
+
+_CONFIRM_BTN_PLAIN = (
+    "QPushButton { background-color: #3a3a3d; border: 1px solid #3a3a3d; color: #ffffff;"
+    " padding: 7px 16px; min-width: 110px; border-radius: 4px; font-weight: bold; }"
+)
+_CONFIRM_BTN_HIGHLIGHT = (
+    "QPushButton { background-color: #f3f6fa; border: 2px solid #ffffff; color: #0067c0;"
+    " padding: 6px 15px; min-width: 110px; border-radius: 4px; font-weight: bold; }"
+    "QPushButton:pressed { background-color: #e3e9f0; }"
+)
+
+
+class _HighlightSwapOnHover(QObject):
+    """While the mouse is over `hovered`, it takes the highlighted look and `other` turns plain."""
+
+    def __init__(self, hovered, other, parent=None):
+        super().__init__(parent)
+        self._hovered, self._other = hovered, other
+
+    def eventFilter(self, obj, event):
+        if obj is self._hovered:
+            if event.type() == QEvent.Type.Enter:
+                self._hovered.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
+                self._other.setStyleSheet(_CONFIRM_BTN_PLAIN)
+            elif event.type() == QEvent.Type.Leave:
+                self._hovered.setStyleSheet(_CONFIRM_BTN_PLAIN)
+                self._other.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
+        return False
 
 
 class StageRateTracker:
@@ -907,15 +936,12 @@ class MainWindow(QMainWindow):
         )
         btn_clear = box.addButton("Yes", QMessageBox.ButtonRole.DestructiveRole)
         btn_cancel = box.addButton("No", QMessageBox.ButtonRole.RejectRole)
-        btn_clear.setStyleSheet(
-            "QPushButton { background-color: #be123c; border: 1px solid #e11d48; color: #ffffff; font-weight: 600; }"
-            "QPushButton:hover { background-color: #e11d48; border-color: #f43f5e; }"
-        )
-        btn_cancel.setStyleSheet(
-            "QPushButton { background-color: #15803d; border: 1px solid #16a34a; color: #ffffff; font-weight: 600; }"
-            "QPushButton:hover { background-color: #16a34a; border-color: #22c55e; }"
-            "QPushButton:focus { border: 2px solid #86efac; }"
-        )
+        # Same look as the Windows confirmation prompts: plain dark "Yes", highlighted default "No".
+        # Hovering "Yes" moves the highlight to it, so only one button looks selected at a time.
+        btn_clear.setStyleSheet(_CONFIRM_BTN_PLAIN)
+        btn_cancel.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
+        swap = _HighlightSwapOnHover(btn_clear, btn_cancel, box)
+        btn_clear.installEventFilter(swap)
         # "No" is preselected: Enter or Esc keep the cache, clearing needs an explicit click on "Yes".
         box.setDefaultButton(btn_cancel)
         box.setEscapeButton(btn_cancel)
