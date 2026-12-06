@@ -1,5 +1,9 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.4
+- **Clear Cache Confirmation Polish (`main_window.py`):** the Yes/No buttons now look like Windows confirmation prompts: a plain dark **Yes** and a highlighted, preselected **No**. Hovering **Yes** moves the highlight to it, so only one button ever looks selected. Labels are bold and the dialog text was reworded.
+- No changes to scanning results or caches: upgrading from v1.9.3 keeps all cached signatures.
+
 ### What's New in v1.9.3
 - **Clear Cache Moved to a ⋯ Menu (`main_window.py`, `theme.py`):** the cache is what makes rescans fast and now cleans itself, so clearing it is rarely needed. The Clear Cache button left the sidebar and now lives in a new ⋯ menu at the right end of the action bar, next to Help.
 - **Safer Confirmation:** before clearing, DupeClean shows how many file hashes and image/video signatures will be lost and the database size, and warns that the next scan recomputes every file. **No** is preselected, so Enter or Esc keep the cache; clearing needs a click on the red **Yes**.
