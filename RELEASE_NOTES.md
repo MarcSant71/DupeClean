@@ -1,5 +1,11 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.3
+- **Clear Cache Moved to a ⋯ Menu (`main_window.py`, `theme.py`):** the cache is what makes rescans fast and now cleans itself, so clearing it is rarely needed. The Clear Cache button left the sidebar and now lives in a new ⋯ menu at the right end of the action bar, next to Help.
+- **Safer Confirmation:** before clearing, DupeClean shows how many file hashes and image/video signatures will be lost and the database size, and warns that the next scan recomputes every file. **No** is preselected, so Enter or Esc keep the cache; clearing needs a click on the red **Yes**.
+- **Help & README:** describe the new location and when clearing is useful (troubleshooting, forgetting a drive you will never reconnect, forcing a full recomputation).
+- No changes to scanning results or caches: upgrading from v1.9.2 keeps all cached signatures.
+
 ### What's New in v1.9.2
 - **Cache Follows Deleted Folders (`cache.py`):** when a scanned folder is deleted outside DupeClean (for example in Windows Explorer) while its drive or share is still connected, the next completed scan of that mode now removes all of its cache entries. Folders on a disconnected USB drive or offline NAS are still kept untouched.
 - **Database Shrinks After Deleting Duplicates (`cache.py`):** the space check that compacts the database (VACUUM when at least 25% of the file is free) now runs after every completed scan, not only when that scan itself found stale entries, so the file shrinks after duplicates are deleted or moved through the app.
