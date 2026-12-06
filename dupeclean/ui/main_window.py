@@ -1056,15 +1056,42 @@ class MainWindow(QMainWindow):
             self.btn_stop.setEnabled(False)
             self.file_worker.requestInterruption()
 
+    def _has_running_operation(self) -> bool:
+        """True while a scan, file action or cache clear is still running in its worker thread."""
+        return any(
+            w is not None and w.isRunning()
+            for w in (
+                self.worker,
+                getattr(self, "file_worker", None),
+                getattr(self, "cache_worker", None),
+            )
+        )
+
+    def _close_when_idle(self):
+        """Poll until the stopped operation has wound down, then close the window for real."""
+        if self._has_running_operation():
+            return
+        self._close_poll_timer.stop()
+        self.close()
+
     def closeEvent(self, event):
-        """Ensures immediate termination of all background processes and threads upon closing the window."""
+        """Closing mid-operation behaves like the Stop button: stop gracefully, then close once the worker exits."""
+        if self._has_running_operation():
+            event.ignore()
+            if not getattr(self, "_close_pending", False):
+                self._close_pending = True
+                self._stop_scan()
+                self.lbl_status.setText(f"{self.lbl_status.text()} DupeClean will close when it's done.")
+                self._close_poll_timer = QTimer(self)
+                self._close_poll_timer.setInterval(100)
+                self._close_poll_timer.timeout.connect(self._close_when_idle)
+                self._close_poll_timer.start()
+            return
+
         if hasattr(self, "preview_panel"):
             self.preview_panel._worker.stop()
 
         self._stop_maintenance_worker()
-
-        if getattr(self, "cache_worker", None) and self.cache_worker.isRunning():
-            self.cache_worker.wait(1000)
 
         # Persist included and excluded folders in database.sqlite before closing
         try:
@@ -1073,17 +1100,6 @@ class MainWindow(QMainWindow):
             cache.save_setting("saved_folders", state)
         except Exception as e:
             print(f"[WARN] Failed to persist folders on close: {e}")
-
-        if getattr(self, "file_worker", None) and self.file_worker.isRunning():
-            self.file_worker.requestInterruption()
-            self.file_worker.wait(400)
-
-        if self.worker and self.worker.isRunning():
-            self.lbl_status.setText("Shutting down...")
-            self.worker.requestInterruption()
-            if not self.worker.wait(2000):
-                self.worker.terminate()
-                self.worker.wait(400)
 
         event.accept()
         app = QApplication.instance()
@@ -1403,7 +1419,7 @@ class MainWindow(QMainWindow):
             status_msg = f"{len(deleted_set):,} file(s) processed."
 
         self.lbl_status.setText(status_msg)
-        if errors:
+        if errors and not getattr(self, "_close_pending", False):
             QMessageBox.warning(
                 self,
                 "Completed with Warnings",
