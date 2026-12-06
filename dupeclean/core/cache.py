@@ -9,6 +9,7 @@ import os
 import queue
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -1983,12 +1984,23 @@ class CacheManager:
             return 0
 
         root_prefixes: List[str] = []
+        deleted_roots: Set[str] = set()  # roots removed from disk while their volume/share is online
+        mount_cache: Dict[str, bool] = {}
         for sp in scan_paths:
             try:
                 resolved = sp.path.resolve()
-                if not resolved.is_dir():
-                    continue
                 prefix = str(resolved).rstrip("\\/") + "\\"
+                try:
+                    st = os.stat(resolved)
+                except (FileNotFoundError, NotADirectoryError):
+                    # Root is gone. Only treat it as deleted when its volume/share is reachable:
+                    # an unplugged USB disk or an offline NAS must keep its cache untouched.
+                    if self._is_volume_mounted(str(resolved), mount_cache):
+                        root_prefixes.append(prefix)
+                        deleted_roots.add(prefix)
+                    continue
+                if not stat.S_ISDIR(st.st_mode):
+                    continue
                 root_prefixes.append(prefix)
             except OSError:
                 continue
@@ -2032,7 +2044,9 @@ class CacheManager:
                         continue
                     if norm_p in active_norm:
                         continue
-                    if has_exclusions and (
+                    # An excluded subfolder of a deleted root is gone as well, so exclusions only
+                    # protect rows under roots that still exist.
+                    if has_exclusions and prefix not in deleted_roots and (
                         norm_p in excl_exact or any(norm_p.startswith(ep) for ep in excl_prefixes)
                     ):
                         continue
@@ -2048,15 +2062,17 @@ class CacheManager:
                     placeholders = ",".join("?" for _ in chunk)
                     conn.execute(f"DELETE FROM {table} WHERE path IN ({placeholders});", chunk)
 
-                if not (stop_check and stop_check()):
-                    page_count = conn.execute("PRAGMA page_count;").fetchone()[0]
-                    freelist_count = conn.execute("PRAGMA freelist_count;").fetchone()[0]
-                    if (
-                        page_count > 0
-                        and freelist_count >= 16
-                        and (freelist_count / page_count) >= vacuum_threshold
-                    ):
-                        should_vacuum = True
+            # Checked after every completed scan, not only when this prune deleted rows: rows removed
+            # earlier (files deleted or moved through the app) also leave free pages behind.
+            if not (stop_check and stop_check()):
+                page_count = conn.execute("PRAGMA page_count;").fetchone()[0]
+                freelist_count = conn.execute("PRAGMA freelist_count;").fetchone()[0]
+                if (
+                    page_count > 0
+                    and freelist_count >= 16
+                    and (freelist_count / page_count) >= vacuum_threshold
+                ):
+                    should_vacuum = True
 
         if should_vacuum and not (stop_check and stop_check()):
             v_conn = sqlite3.connect(str(self.db_path), timeout=60.0)
