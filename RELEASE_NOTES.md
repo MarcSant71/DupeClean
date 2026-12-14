@@ -1,50 +1,35 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
 ### What's New in v1.9.6
-**Why this release:** the same photo saved in two formats (for example one copy as JPG and another as PNG) looks exactly alike, but DupeClean rated the pair 99.8% similar instead of 100%. So with the Similarity Threshold set to **100%** to find only identical photos, the scan found nothing.
-
-- **Identical photos now show 100%.** DupeClean now double-checks each group of similar images pixel by pixel. If the photos really are the same picture, the group is shown as **100%**, even when the files have different formats, sizes or compression.
-- **The 100% setting finds them.** Setting the slider to 100% now lists these identical copies.
-- Photos that were actually changed (cropped, edited or brightened) keep their usual percentage, so they are never mistaken for identical copies.
-- Nothing else changes: your cache is kept and nothing needs to be rescanned.
+- **Identical photos now show 100%.** The same photo saved in two formats (for example one copy as JPG and another as PNG) used to show as about 99.8% similar. DupeClean now checks these photos pixel by pixel, so copies that really are the same picture show as **100%**, even when their format, size or quality differs.
+- **The 100% setting finds them.** With the similarity slider at 100%, these identical copies are now listed. Before, the scan found nothing.
+- Photos that were really changed (cropped, edited or brightened) keep their usual percentage, so they are never mistaken for identical copies.
+- Your cache is kept: nothing needs to be scanned again.
 
 ### What's New in v1.9.5
-- **Closing During a Scan Stops It Gracefully (`main_window.py`):** clicking the window's close button while a scan, file action or cache clear is running now works like the **Stop** button: DupeClean stops the operation cleanly, shows *"DupeClean will close when it's done."*, and closes the window once it has finished. Previously the scan thread could be force-terminated after 2 seconds, which could freeze the app and leave nothing in the logs.
-- **Clear Cache Buttons Behave Like Windows Prompts (`main_window.py`):** the **Yes** / **No** buttons of the Clear Cache confirmation are slimmer so they fit the dialog better (colors unchanged). **No** starts highlighted; after that the highlight follows the mouse, and moving the pointer off both buttons leaves neither highlighted instead of jumping back to **No**. A highlighted **Yes** is now red, since it deletes the cache. Enter and Esc still choose **No**.
-- No changes to scanning results or caches: upgrading from v1.9.4 keeps all cached signatures.
+- **Closing the window during a scan is now safe.** It works like the **Stop** button: DupeClean finishes stopping, shows *"DupeClean will close when it's done."* and then closes. Before, the app could freeze.
+- **Clearer Clear Cache buttons.** The **Yes** / **No** buttons are slimmer, the highlight follows your mouse, and **Yes** turns red when highlighted because it deletes the cache. Enter and Esc still answer **No**.
 
 ### What's New in v1.9.4
-- **Clear Cache Confirmation Polish (`main_window.py`):** the Yes/No buttons now look like Windows confirmation prompts: a plain dark **Yes** and a highlighted, preselected **No**. Hovering **Yes** moves the highlight to it, so only one button ever looks selected. Labels are bold and the dialog text was reworded.
-- **Disabled Menu Items Look Disabled (`theme.py`):** menu entries that cannot be used right now, such as **⋯ → Clear Cache…** during a scan, are shown in grey and no longer highlight on hover.
-- No changes to scanning results or caches: upgrading from v1.9.3 keeps all cached signatures.
+- **Clear Cache confirmation looks like a standard Windows prompt,** with **No** selected by default.
+- **Options you can't use right now are greyed out,** such as Clear Cache during a scan.
 
 ### What's New in v1.9.3
-- **Clear Cache Moved to a ⋯ Menu (`main_window.py`, `theme.py`):** the cache is what makes rescans fast and now cleans itself, so clearing it is rarely needed. The Clear Cache button left the sidebar and now lives in a new ⋯ menu at the right end of the action bar, next to Help.
-- **Safer Confirmation:** before clearing, DupeClean shows how many file hashes and image/video signatures will be lost and the database size, and warns that the next scan recomputes every file. **No** is preselected, so Enter or Esc keep the cache; clearing needs a click on the red **Yes**.
-- **Help & README:** describe the new location and when clearing is useful (troubleshooting, forgetting a drive you will never reconnect, forcing a full recomputation).
-- No changes to scanning results or caches: upgrading from v1.9.2 keeps all cached signatures.
+- **Clear Cache moved to the ⋯ menu** next to Help. The cache is what makes repeated scans fast and it now cleans itself, so clearing it is rarely needed.
+- **Safer confirmation:** before clearing, DupeClean shows how much will be lost and warns that the next scan will be slower. **No** is selected by default.
 
 ### What's New in v1.9.2
-- **Cache Follows Deleted Folders (`cache.py`):** when a scanned folder is deleted outside DupeClean (for example in Windows Explorer) while its drive or share is still connected, the next completed scan of that mode now removes all of its cache entries. Folders on a disconnected USB drive or offline NAS are still kept untouched.
-- **Database Shrinks After Deleting Duplicates (`cache.py`):** the space check that compacts the database (VACUUM when at least 25% of the file is free) now runs after every completed scan, not only when that scan itself found stale entries, so the file shrinks after duplicates are deleted or moved through the app.
-- **Help & README:** describe the automatic cache cleanup.
-- No changes to scanning results or cached signatures: upgrading from v1.9.1 keeps all caches.
+- **The cache cleans itself.** When you delete a scanned folder outside DupeClean, its saved data is removed on the next scan. Folders on a disconnected USB drive or NAS are kept.
+- **The database shrinks** after you delete or move duplicates through the app.
 
 ### What's New in v1.9.1
-- **Real Read Speed on the Status Line (`io_stats.py`, `main_window.py`):** every stage that shows `items/s` now also shows the read speed, e.g. `~ 10 items/s · 97 MB/s`, in all scan modes. It is the data DupeClean actually reads — measured by Windows for the scan process and its video decoder processes, the same figure Task Manager shows — so a partial hash counts 8 KB, not the file size. When `MB/s` sits at your drive's or network's maximum, a low `items/s` simply means larger files, not a slowdown.
-- **Help & README:** explain the new `MB/s` figure (reads from the Windows file cache count; folder-listing metadata read by Windows itself does not).
-- No changes to scanning results or caches: upgrading from v1.9.0 keeps all cached signatures.
+- **Read speed on the status line.** Scans now show how fast your drives are being read (for example `97 MB/s`), the same figure Task Manager shows.
 
 ### What's New in v1.9.0
-- **All Drives Are Read at the Same Time (`io_scheduler.py`, `hasher_exact.py`, `hasher_image.py`, `hasher_video.py`):**
-  - Scans spanning several devices (internal SSD, USB disks, NAS / iSCSI, network shares) used to read them one after another. A new per-physical-device scheduler reads every device concurrently, each in folder order under its own thread limit, so a slow device never makes the others wait: total time approaches the slowest device instead of the sum of all of them.
-  - Devices are identified physically (disk number, or server for network shares): two partitions of one disk share a single limit, while two USB disks or two NAS units each get their own.
-  - Mirrored backups stay fast: each device starts at a different point of its list, so copies found later on the other device are still resolved from the 8 KB content probe instead of being read in full.
-  - Measured on an original + backup pair (iSCSI NAS + USB HDD, 24 GB of videos, Duplicate Files): **185 s → 128 s (1.45x)** with identical duplicate groups.
-- **USB Disks Detected Correctly (`scanner.py`):** external USB / FireWire / SD-card storage whose bridge hides the seek-penalty property was classified as "unknown" and given SSD-level concurrency; it is now treated as a mechanical HDD.
-- **Deterministic Similar Images/Videos Groups (`matcher.py`):** when two candidates tied as a group's leader, the winner depended on the order files finished reading, so repeated scans could group borderline files differently. Records are now put in a canonical order before grouping, so the same files always produce the same groups. Groups may differ slightly from v1.8.1 in these tie cases.
-- **Toolbar Polish (`main_window.py`, `theme.py`):** the action bar now spans the full width and includes the Help (?) button at its right end, so all top-bar controls live in a single card.
-- No cache changes: upgrading from v1.8.x keeps all cached signatures.
+- **Faster scans across several drives.** Internal disks, USB drives and network storage are now read at the same time instead of one after another. In a test with an original and its backup, the scan took 128 s instead of 185 s.
+- **USB drives are recognized correctly,** so they are read at a pace that suits them.
+- **Same results every time.** Scanning the same folders again now always produces the same groups of similar images and videos.
+- **Tidier toolbar,** with the Help button on the same bar.
 
 ### What's New in v1.8.1
 - **Accurate In-App Help (`help_dialog.py`):** The Help window now describes the current engine — hybrid DINOv2-ViT-S/14 + YCbCr DCT embeddings, the real 4-stage (Duplicate Files) and 5-stage (images/videos) pipelines, NVDEC/CPU timestamp-accurate video sampling with rotation, letterbox crop and per-video watchdog, the HEIC thumbnail fast path, per-drive thread limits, 2 MB hash buffers — and measured first-scan throughput (~350+ images/s, ~8–10 videos/s on an RTX GPU) instead of outdated figures.
