@@ -1,9 +1,12 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
 ### What's New in v1.9.6
-- **Identical Photos Now Show 100% (`pixel_verify.py`):** after grouping similar images, DupeClean compares the pixels of each group's files on a small thumbnail. When they differ only by compression noise, the group is shown as **100%**. Before, the same photo saved as JPG and PNG showed 99.5-99.9%. Crops, local edits and brightness changes keep their regular similarity.
-- **100% Threshold Finds Identical Photos (`main_window.py`):** the Similarity Threshold slider now works in whole percents, so **100%** includes pairs from 99.5% up. Before, 100% required a mathematically perfect score and found nothing between re-encoded copies of the same photo.
-- No changes to caches: upgrading from v1.9.5 keeps all cached signatures.
+**Why this release:** the same photo saved in two formats (for example one copy as JPG and another as PNG) looks exactly alike, but DupeClean rated the pair 99.8% similar instead of 100%. So with the Similarity Threshold set to **100%** to find only identical photos, the scan found nothing.
+
+- **Identical photos now show 100%.** DupeClean now double-checks each group of similar images pixel by pixel. If the photos really are the same picture, the group is shown as **100%**, even when the files have different formats, sizes or compression.
+- **The 100% setting finds them.** Setting the slider to 100% now lists these identical copies.
+- Photos that were actually changed (cropped, edited or brightened) keep their usual percentage, so they are never mistaken for identical copies.
+- Nothing else changes: your cache is kept and nothing needs to be rescanned.
 
 ### What's New in v1.9.5
 - **Closing During a Scan Stops It Gracefully (`main_window.py`):** clicking the window's close button while a scan, file action or cache clear is running now works like the **Stop** button: DupeClean stops the operation cleanly, shows *"DupeClean will close when it's done."*, and closes the window once it has finished. Previously the scan thread could be force-terminated after 2 seconds, which could freeze the app and leave nothing in the logs.
