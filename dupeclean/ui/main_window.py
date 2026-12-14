@@ -1021,7 +1021,10 @@ class MainWindow(QMainWindow):
             return
 
         excluded_paths = self.folder_panel.get_excluded_paths()
-        threshold = self.slider_sim.value() / 100.0
+        # The slider works in whole percents: a pair counts as "X%" when its similarity rounds to X.
+        # Without this half-step, 100% demanded a bit-exact 1.0 and missed visually identical
+        # re-encodes (JPG vs PNG of the same photo score 99.5-99.95%, shown as "100.0%").
+        threshold = (self.slider_sim.value() - 0.5) / 100.0
 
         self._set_scanning_state(True)
         self.folder_panel.reset_folder_counts()

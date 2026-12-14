@@ -18,6 +18,7 @@ from dupeclean.core.hasher_exact import find_exact_duplicates
 from dupeclean.core.hasher_image import extract_image_embeddings
 from dupeclean.core.hasher_video import extract_video_embeddings
 from dupeclean.core.matcher import cluster_by_similarity, filter_reference_groups
+from dupeclean.core.pixel_verify import verify_identical_groups
 from dupeclean.core.cache import CacheManager
 
 
@@ -129,6 +130,11 @@ class ScanWorker(QThread):
                         mode=ScanMode.IMAGES,
                         stop_check=self.isInterruptionRequested,
                         progress_callback=_cluster_img_cb
+                    )
+                    groups = verify_identical_groups(
+                        groups,
+                        progress_callback=_cluster_img_cb,
+                        stop_check=self.isInterruptionRequested,
                     )
                     self.progress_stage.emit("Grouping complete.", len(valid_records), len(valid_records), 4, 4)
                 del embeddings
