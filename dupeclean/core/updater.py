@@ -1,16 +1,18 @@
 """
 In-app updates from GitHub Releases.
 
-Each release publishes, next to the full portable .7z, a small `update.json` manifest and an
-`...-app.zip` holding only `DupeClean.exe`. The exe carries all of DupeClean's code; `lib/`
-(PyTorch, CUDA, Qt, codecs, model) rarely changes and is identified by a runtime id stored in
-`lib/runtime_id.txt`. When the installed runtime id matches the new release's, the update is
-a ~10 MB exe swap: Windows lets a running exe be renamed, so the current one becomes
-`DupeClean.old.exe`, the new one takes its place and the app restarts. Otherwise the user is
-sent to the release page for the full download.
+Each release publishes, next to the packages, a small `update.json` manifest and an `...-app.zip`
+holding only `DupeClean.exe`. The exe carries all of DupeClean's code. `lib/` has two parts:
+- the base (Python, Qt, codecs, model), identified by the runtime id in `lib/runtime_id.txt`;
+- `lib/torch`, the PyTorch components pack (CUDA or CPU), identified by `lib/torch/pack.json`.
+When the base matches the new release's, the update is an exe swap: Windows lets a running exe be
+renamed, so the current one becomes `DupeClean.old.exe`, the new one takes its place and the app
+restarts. If the release also ships a new components pack for this PC's flavor, it is downloaded
+too and swapped in at the restart (see core.components). A changed base sends the user to the
+release page for the full download.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -21,6 +23,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Callable, Optional, Tuple
+
+from dupeclean.core import components
 
 REPO = "MarcSant71/DupeClean"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -43,6 +47,7 @@ class UpdateInfo:
     app_size: int = 0
     runtime_id: str = ""
     full_size: int = 0
+    packs: dict = field(default_factory=dict)  # flavor -> {"asset", "url", "sha256", "size", "id"}
 
 
 def parse_version(text: str) -> Tuple[int, ...]:
@@ -68,20 +73,36 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
-def compute_runtime_id(lib_dir: Path) -> str:
-    """Fingerprint of lib/: relative path and size of every file (the runtime id file excluded)."""
+def compute_runtime_id(directory: Path, skip_files=(RUNTIME_ID_FILE,), skip_dirs=()) -> str:
+    """Fingerprint of a folder: relative path and size of every file, minus the skipped files/top folders."""
     h = hashlib.sha256()
+    skip_files = {f.lower() for f in skip_files}
+    skip_dirs = {d.lower() for d in skip_dirs}
     entries = []
-    for root, _dirs, files in os.walk(lib_dir):
+    for root, _dirs, files in os.walk(directory):
         for name in files:
             full = Path(root) / name
-            rel = full.relative_to(lib_dir).as_posix()
-            if rel == RUNTIME_ID_FILE:
+            rel = full.relative_to(directory).as_posix().lower()
+            if rel in skip_files or rel.split("/", 1)[0] in skip_dirs:
                 continue
-            entries.append((rel.lower(), full.stat().st_size))
+            entries.append((rel, full.stat().st_size))
     for rel, size in sorted(entries):
         h.update(f"{rel}\t{size}\n".encode("utf-8"))
     return h.hexdigest()
+
+
+def base_runtime_id(lib_dir: Path) -> str:
+    """Runtime id of lib/ without the PyTorch components pack (written to lib/runtime_id.txt at build time)."""
+    return compute_runtime_id(
+        lib_dir,
+        skip_files=(RUNTIME_ID_FILE, components.CATALOG),
+        skip_dirs=(components.TORCH_DIR, components.PENDING_DIR, components.OLD_DIR),
+    )
+
+
+def pack_id(torch_dir: Path) -> str:
+    """Id of a components pack folder (written to its pack.json at build time)."""
+    return compute_runtime_id(torch_dir, skip_files=(components.PACK_INFO,))
 
 
 def installed_runtime_id(base: Optional[Path] = None) -> str:
@@ -115,6 +136,7 @@ def fetch_latest(current_version: str) -> Optional[UpdateInfo]:
             info.app_sha256 = str(data.get("app_sha256", "")).lower()
             info.app_size = int(data.get("app_size", 0) or 0)
             info.full_size = int(data.get("full_size", 0) or 0)
+            info.packs = dict(data.get("packs") or {})
             if app_asset:
                 info.app_url = app_asset.get("browser_download_url", "")
         except Exception:
@@ -138,6 +160,20 @@ def can_self_update(info: UpdateInfo, base: Optional[Path] = None) -> bool:
     return True
 
 
+def pack_to_download(info: UpdateInfo, base: Optional[Path] = None) -> Optional[dict]:
+    """The new release's components pack for the installed flavor, when it differs from the installed one."""
+    installed = components.installed_pack(base or app_dir())
+    if not installed or installed["flavor"] not in info.packs:
+        return None
+    entry = info.packs[installed["flavor"]]
+    return None if entry.get("id") == installed["id"] else entry
+
+
+def update_size(info: UpdateInfo, base: Optional[Path] = None) -> int:
+    pack = pack_to_download(info, base)
+    return info.app_size + (int(pack.get("size", 0)) if pack else 0)
+
+
 def download_update(
     info: UpdateInfo,
     base: Optional[Path] = None,
@@ -150,6 +186,8 @@ def download_update(
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     zip_path = work / "app.zip"
+    pack = pack_to_download(info, base)
+    grand = update_size(info, base)
     sha = hashlib.sha256()
     req = urllib.request.Request(info.app_url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp, open(zip_path, "wb") as out:
@@ -165,7 +203,7 @@ def download_update(
             sha.update(chunk)
             done += len(chunk)
             if progress_callback:
-                progress_callback(done, total)
+                progress_callback(done, grand if pack else total)
     if sha.hexdigest().lower() != info.app_sha256:
         raise ValueError("The downloaded update is damaged (checksum mismatch). Please try again.")
     with zipfile.ZipFile(zip_path) as zf:
@@ -173,6 +211,17 @@ def download_update(
             raise ValueError("The update package does not contain DupeClean.exe.")
         zf.extract(EXE_NAME, work)
     zip_path.unlink(missing_ok=True)
+
+    if pack:
+        # New components pack: extracted to lib/torch.new now, swapped in by the restarted app
+        offset = info.app_size
+        pack_zip = components.download_file(
+            components.pack_url(pack), work / pack["asset"], pack["sha256"], int(pack.get("size", 0)),
+            progress=(lambda d, t: progress_callback(offset + d, grand)) if progress_callback else None,
+            stop=stop_check,
+        )
+        components.extract_pack(pack_zip, base, stop=stop_check)
+        pack_zip.unlink(missing_ok=True)
     return work / EXE_NAME
 
 

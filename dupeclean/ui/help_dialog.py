@@ -775,7 +775,7 @@ class HelpDialog(QDialog):
             </p>
             <p>
                 Clicking it shows what's new and the download size. Most updates replace only <code>DupeClean.exe</code>
-                (about 25 MB instead of the full package): DupeClean downloads it, verifies its checksum, swaps it in and
+                (about 12 MB instead of the full package): DupeClean downloads it, verifies its checksum, swaps it in and
                 restarts. Your folder lists, preferences and cache in <code>data/</code> are kept. When a release also
                 changes the bundled libraries, or the folder isn't writable, the button opens the download page instead.
             </p>

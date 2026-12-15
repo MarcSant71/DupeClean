@@ -48,6 +48,9 @@ a = Analysis(
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
+    # PyTorch lives only as files in lib/torch (not also inside DupeClean.exe), so the exe works with either
+    # components pack (CUDA or CPU) that the on-demand installer drops in lib/torch.
+    module_collection_mode={'torch': 'py'},
 )
 
 # CUDA libraries DupeClean never calls. torch_cuda.dll does not import them and PyTorch on Windows only

@@ -55,6 +55,16 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
+:: Components packs (PyTorch CUDA + CPU) for the lite package, and lib\components.json listing them
+echo.
+echo Preparing components packs (only rebuilt when PyTorch changes)...
+".venv\Scripts\python.exe" scripts\make_update_assets.py packs
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Could not create the components packs.
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
 :: 4. Compress portable archive using 7-Zip LZMA2
 echo.
 echo Compressing portable archive using 7-Zip LZMA2 solid mode...
@@ -64,7 +74,7 @@ set /p APP_VERSION=<__version__.tmp
 if exist "__version__.tmp" del /f /q "__version__.tmp"
 if not defined APP_VERSION set "APP_VERSION=1.1.2"
 
-set "OUTPUT_7Z=dist\DupeClean-v%APP_VERSION%-windows-cuda.7z"
+set "OUTPUT_7Z=dist\DupeClean-v%APP_VERSION%-windows-full.7z"
 if exist "%OUTPUT_7Z%" del /f /q "%OUTPUT_7Z%"
 
 set "SEVEN_ZIP="
@@ -77,7 +87,7 @@ if not defined SEVEN_ZIP (
 
 if defined SEVEN_ZIP (
     cd dist
-    "%SEVEN_ZIP%" a -t7z -m0=lzma2 -mx=9 -ms=on "DupeClean-v%APP_VERSION%-windows-cuda.7z" "DupeClean"
+    "%SEVEN_ZIP%" a -t7z -m0=lzma2 -mx=9 -ms=on "DupeClean-v%APP_VERSION%-windows-full.7z" "DupeClean"
     cd ..
 ) else (
     echo [WARNING] 7-Zip not found in Program Files.
@@ -89,6 +99,14 @@ if defined SEVEN_ZIP (
 
 if not exist "%OUTPUT_7Z%" (
     echo [ERROR] Failed to create portable .7z archive.
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
+:: Lite package: everything but lib\torch, downloaded on first start
+".venv\Scripts\python.exe" scripts\make_update_assets.py lite
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Could not create the lite package.
     if not defined NO_PAUSE pause
     exit /b 1
 )

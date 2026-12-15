@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.9.10)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=1.9.11)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> Download the pre-built standalone package [**`DupeClean-v1.9.10-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest), extract with [7-Zip](https://www.7-zip.org/) or WinRAR, and run `DupeClean.exe` directly.
+> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v1.9.11-windows-lite.zip`** (~135 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v1.9.11-windows-full.7z`** (~1.5 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -179,14 +179,17 @@ Traditional deduplicators are lightweight single-binary executables because they
 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
-1. Download [**`DupeClean-v1.9.10-windows-cuda.7z`**](https://github.com/MarcSant71/DupeClean/releases/latest) from the latest release.
-2. Extract the archive using [7-Zip](https://www.7-zip.org/) or WinRAR.
-3. Launch **`DupeClean.exe`** directly. Everything (Python runtime, CUDA 12 libraries, and GPU models) is pre-bundled and runs out of the box.
+1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
+   * **`DupeClean-v1.9.11-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once: about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder.
+   * **`DupeClean-v1.9.11-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
+2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
+
+The other files on the release page (`…-app.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
 
 > [!NOTE]
 > **Persistent Cache (`Clear Cache`):** DupeClean stores computed file hashes and visual embeddings in `data/database.sqlite` so repeated scans run much faster. The cache cleans itself, so you normally never need to clear it: entries of files deleted or moved through DupeClean are dropped immediately, and after each completed scan the entries of files or whole scanned folders that no longer exist are removed and the database file is compacted once enough space was freed (folders on a disconnected USB drive or offline NAS are kept). For troubleshooting, to forget a drive you will never reconnect, or to force a full recomputation, use **⋯ → Clear Cache…** at the right end of the top action bar; it shows how many signatures will be lost and asks for confirmation. Saved folder lists and preferences are always preserved. *(Note: the next scan after clearing recomputes every file, which can take hours on large libraries.)*
 >
-> **Updates:** From v1.9.8 on, DupeClean checks for new releases when it opens and shows an **Update to X** button in the top action bar. Most updates download only the new `DupeClean.exe` (about 25 MB), restart the app and keep your `data/` folder; releases that change the bundled libraries open the download page instead. Use **⋯ → Check for Updates** to check manually or to turn off the check at startup.
+> **Updates:** From v1.9.8 on, DupeClean checks for new releases when it opens and shows an **Update to X** button in the top action bar. Most updates download only the new `DupeClean.exe` (about 12 MB), restart the app and keep your `data/` folder; releases that change the bundled libraries open the download page instead. Use **⋯ → Check for Updates** to check manually or to turn off the check at startup.
 >
 > **Diagnostic Logs (`logs/`):** Genuine per-file read, hash, or decode failures that remain unreadable after automatic recovery/CPU fallbacks are recorded lazily in `logs/error.log` (`YYYY-MM-DD HH:MM:SS - <path> - <error>`, rotated at 5 MB) with a completion notice on the status bar, while unexpected critical application faults are logged separately in `logs/crash.log`.
 
@@ -253,7 +256,7 @@ To freeze the application into a standalone package with PyInstaller:
 ```
 * PyInstaller is installed into `.venv` automatically if missing.
 * The build **deletes** any previous `build\` and `dist\DupeClean\` folders, then creates `dist\DupeClean\DupeClean.exe`.
-* To also produce the compressed release archive `dist\DupeClean-vX.Y.Z-windows-cuda.7z`, install [7-Zip](https://www.7-zip.org/) in `C:\Program Files\7-Zip` (or have `7z.exe` on `PATH`); without it the build stops after the folder.
+* To also produce the compressed release archive `dist\DupeClean-vX.Y.Z-windows-full.7z` (plus the lite package and the components packs), install [7-Zip](https://www.7-zip.org/) in `C:\Program Files\7-Zip` (or have `7z.exe` on `PATH`); without it the build stops after the folder.
 * Build with a **stable** PyTorch release (not a nightly) for distributable packages.
 
 ### 7. Validate Video Matching (Optional, Developers)

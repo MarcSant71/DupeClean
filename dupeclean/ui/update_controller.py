@@ -148,7 +148,8 @@ class UpdateController(QObject):
         box.setWindowTitle("Update Available")
         box.setTextFormat(Qt.TextFormat.RichText)
         if small:
-            size = f"{format_size(info.app_size)}" if info.app_size else "a few MB"
+            total = updater.update_size(info)
+            size = f"{format_size(total)}" if total else "a few MB"
             box.setText(
                 f"{head}<p>Download: {size}. DupeClean restarts by itself. "
                 f"Your folders and cache are kept.</p>{link}"

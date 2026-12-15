@@ -9,7 +9,7 @@ import sys
 import traceback
 from pathlib import Path
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
 from dupeclean.core.hardware import enforce_high_performance_gpu
 from dupeclean.ui.theme import apply_app_theme, create_app_icon
@@ -192,7 +192,31 @@ def main():
             QMessageBox.information(window, "Cache Database Reset - DupeClean", msg)
 
     worker.finished_init.connect(on_hardware_ready)
-    worker.start()
+
+    # Lite package: PyTorch (lib/torch) is downloaded on first start; a pack fetched by the updater
+    # is swapped in here, before anything imports torch.
+    from dupeclean.core import components
+    setup_holder = []
+    if components.is_frozen():
+        components.apply_pending()
+        gpu_upgrade = None
+        missing = components.installed_pack() is None
+        if not missing:
+            gpu_upgrade = components.gpu_upgrade_offer()  # CPU pack installed, RTX GPU found since then
+        if missing or gpu_upgrade:
+            from dupeclean.ui.components_setup import ComponentsSetup
+
+            def abort_setup():
+                splash.close()
+                app.exit(0)
+
+            setup = ComponentsSetup(splash, on_ready=worker.start, on_abort=abort_setup, gpu_upgrade=gpu_upgrade)
+            setup_holder.append(setup)
+            QTimer.singleShot(0, setup.start)  # inside app.exec(), so Cancel can end the event loop
+        else:
+            worker.start()
+    else:
+        worker.start()
 
     exit_code = app.exec()
     os._exit(exit_code)

@@ -1,5 +1,12 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+> **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-app.zip`, `update.json`) are used by DupeClean's updater.
+
+### What's New in v1.9.11
+- **A much smaller download.** Besides the complete package, there is now a **lite** package of about 135 MB. On first start it checks your PC and downloads only the AI components it needs, once: about 1.4 GB with an NVIDIA RTX GPU, only about 60 MB without one. Windows extracts it by itself, no 7-Zip needed.
+- **Smaller one-click updates:** about 12 MB instead of 25 MB.
+- Because of these changes, this update can't be installed with one click: the **Update to 1.9.11** button opens the download page. Copy your `data` folder to the new version to keep your folders and cache.
+
 ### What's New in v1.9.10
 - **Smaller download.** The package is about 190 MB smaller (1.6 GB instead of 1.8 GB) and takes about 470 MB less disk space once extracted. Parts of the NVIDIA libraries that DupeClean never uses were left out; results are exactly the same.
 - **Update options come first in the ⋯ menu.** **Clear Cache** is now the last item.
