@@ -108,6 +108,9 @@ class StageRateTracker:
     while large photos keep items/s low.
     """
 
+    # Progress messages after Stage 3 whose counter is files read from disk, so items/s and MB/s apply
+    FILE_PHASES_AFTER_STAGE_3 = ("Reading images to verify",)
+
     def __init__(self, window_seconds: float = 4.0, min_elapsed: float = 0.5):
         self.window_seconds = window_seconds
         self.min_elapsed = min_elapsed
@@ -138,8 +141,10 @@ class StageRateTracker:
         When `read_bytes` (monotonic total bytes read) is given, `last_bytes_rate` holds bytes/sec.
         """
         self.last_bytes_rate = None
-        # Stage 4 (matrix similarity clustering) tracks block comparisons rather than individual files
-        if stage_num <= 0 or stage_num > 3 or current < 0:
+        # Stage 4 (matrix similarity clustering) tracks block comparisons rather than individual files,
+        # except the phases that count files read from disk (e.g. reading images to verify)
+        file_phase = msg.lstrip().startswith(self.FILE_PHASES_AFTER_STAGE_3)
+        if stage_num <= 0 or (stage_num > 3 and not file_phase) or current < 0:
             self.reset()
             return None
 

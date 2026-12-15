@@ -613,7 +613,7 @@ class HelpDialog(QDialog):
         </div>
         <div class="callout">
             <b>How does DupeClean adapt to different CPUs (e.g., 4-core laptops vs. Core i9 / Ryzen 9)?</b><br>
-            Worker allocation scales with <code>os.cpu_count()</code> and each physical device's storage type (external USB disks count as mechanical HDDs): Exact Hashing uses up to <b>16 threads per SSD/NVMe</b> (4 per mechanical HDD), Image Decoding up to <b>16 threads per SSD</b> (6 per HDD), and Video Decoding runs in isolated worker processes &mdash; <b>6, 8 or 12</b> on RTX GPUs (by VRAM tier) or <b>2 to 12</b> (about half of the logical cores) on CPU &mdash; so Windows and the UI remain responsive.
+            Worker allocation scales with <code>os.cpu_count()</code> and each physical device's storage type, asked from Windows at the start of every scan (external USB disks that do not report it count as mechanical HDDs). Simultaneous reads per device: <b>up to 16 on SSD/NVMe</b>, <b>4</b> on iSCSI and network drives, and <b>one</b> on mechanical HDDs for photos and full hashes, because a HDD reads whole files fastest one at a time (partial hashes: 4 per HDD; videos: 2 per HDD). Photo decoding runs outside that limit on every CPU core, and Video Decoding runs in isolated worker processes &mdash; <b>6, 8 or 12</b> on RTX GPUs (by VRAM tier) or <b>2 to 12</b> (about half of the logical cores) on CPU &mdash; so Windows and the UI remain responsive.
         </div>
         <div class="callout">
             <b>Can DupeClean scan photos and videos without an NVIDIA RTX GPU?</b><br>
