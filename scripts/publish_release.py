@@ -63,43 +63,15 @@ headers = {
     'User-Agent': 'DupeClean-Release-Publisher'
 }
 
-# 2. Check existing releases and delete older releases per retention policy
+# 2. List existing releases. Older versions and their tags are kept: they record what each version
+#    shipped and let users go back to a previous one; components releases stay for the lite packages
+#    of older versions that still download them.
 print("Listing existing releases...")
-req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases", headers=headers)
+req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases?per_page=100", headers=headers)
 with urllib.request.urlopen(req, timeout=30) as resp:
     releases = json.loads(resp.read().decode('utf-8'))
-
 for r in releases:
-    tag = r.get('tag_name')
-    rel_id = r.get('id')
-    print(f"Found existing release: {tag} (ID: {rel_id})")
-    if tag == COMPONENTS_TAG:
-        continue  # current components release: kept across versions
-    if tag != VERSION:
-        print(f"Deleting older release {tag} (ID: {rel_id}) per user retention policy...")
-        del_req = urllib.request.Request(
-            f"https://api.github.com/repos/{REPO}/releases/{rel_id}",
-            headers=headers,
-            method='DELETE'
-        )
-        try:
-            with urllib.request.urlopen(del_req, timeout=30) as del_resp:
-                print(f"Deleted older release {tag} successfully.")
-        except Exception as e:
-            print(f"Could not delete release {tag}: {e}")
-
-        # Delete older tag ref on GitHub
-        print(f"Deleting older git tag {tag} from GitHub...")
-        del_tag_req = urllib.request.Request(
-            f"https://api.github.com/repos/{REPO}/git/refs/tags/{tag}",
-            headers=headers,
-            method='DELETE'
-        )
-        try:
-            with urllib.request.urlopen(del_tag_req, timeout=30) as del_tag_resp:
-                print(f"Deleted older tag {tag} successfully.")
-        except Exception as e:
-            print(f"Could not delete tag {tag}: {e}")
+    print(f"Found existing release: {r.get('tag_name')} (ID: {r.get('id')})")
 
 # 2b. Current components release: create it once and upload any missing pack
 def _delete_asset_named(release_id, name):
