@@ -2,6 +2,10 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.0.1
+- **Opens faster.** The DupeClean window appears about twice as fast when you open it. The first time after you download a new version, Windows still checks the new program for a few seconds before it starts; DupeClean now shows up right after that check.
+- If you have v2.0.0, update with one click: use the **Update to 2.0.1** button at the top (about 12 MB).
+
 ### What's New in v2.0.0
 **DupeClean 2.0 changes how you get it.** Instead of one 1.5 GB download, you can now start with a lite package of about 135 MB: DupeClean then downloads only what your PC needs. The complete package is still available for PCs without internet.
 

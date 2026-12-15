@@ -28,6 +28,15 @@ echo [2/3] Cleaning previous build artifacts...
 if exist "build" rd /s /q "build"
 if exist "dist\DupeClean" rd /s /q "dist\DupeClean"
 
+:: Splash images shown by Windows before Qt loads (dupeclean\ui\native_splash_data.py)
+echo Rendering native splash images...
+".venv\Scripts\python.exe" scripts\make_native_splash.py
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Could not render the native splash images.
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
 :: 3. Freeze Python runtime into dist\DupeClean via PyInstaller
 echo.
 echo [3/3] Freezing standalone distribution with PyInstaller...

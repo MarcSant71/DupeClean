@@ -3,9 +3,18 @@ Main entry point for DupeClean.
 Initializes the Hardware Gatekeeper, validates the NVIDIA RTX GPU, and launches the UI.
 """
 
+import sys
+
+if __name__ == "__main__":
+    # Show the splash image right away, before the ~40 MB of Qt libraries load (on a first launch
+    # Windows checks each of them, which took seconds). The Qt splash replaces it seamlessly.
+    from dupeclean.ui import native_splash
+    _native_splash = native_splash.show()
+else:
+    _native_splash = None
+
 import multiprocessing
 import os
-import sys
 import traceback
 from pathlib import Path
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -83,8 +92,9 @@ sys.excepthook = excepthook
 
 def main():
     # After an in-app update the new exe is started with --wait-pid: let the old instance exit first
-    from dupeclean.core.updater import wait_for_pid
-    wait_for_pid(sys.argv)
+    if "--wait-pid" in sys.argv:  # imported only when needed: the updater pulls in the network stack
+        from dupeclean.core.updater import wait_for_pid
+        wait_for_pid(sys.argv)
 
     # 0. Enforce the high-performance dedicated GPU (NVIDIA RTX)
     enforce_high_performance_gpu()
@@ -110,6 +120,9 @@ def main():
     splash = SplashScreen()
     splash.show()
     splash.start_animation()
+    if _native_splash is not None:
+        # Closed once the event loop runs, so the Qt splash is already painted on top of it
+        QTimer.singleShot(150, _native_splash.close)
     app.processEvents()
 
     # 2. Hardware Gatekeeper: Background validation without freezing the event loop
