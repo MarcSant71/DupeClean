@@ -153,11 +153,6 @@ _MODEL_LOCK = threading.Lock()
 _MODEL_CACHE: Dict[Tuple[str, str], Tuple[ViTSmallPatch14, torch.Tensor, torch.Tensor]] = {}
 
 
-def is_neural_backbone_available() -> bool:
-    """Return True if the offline DINOv2 FP16 weights file is present on disk."""
-    return get_backbone_weights_path().is_file()
-
-
 def get_neural_backbone(device: str, dtype: torch.dtype) -> Optional[Tuple[ViTSmallPatch14, torch.Tensor, torch.Tensor]]:
     """
     Lazily load and cache the offline ViTSmallPatch14 model on `device` with `dtype`

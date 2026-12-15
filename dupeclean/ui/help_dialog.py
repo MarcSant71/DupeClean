@@ -6,7 +6,7 @@ hardware allocation details, and keyboard shortcuts without developer/installati
 
 from typing import Dict, Any, Optional
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -24,7 +24,7 @@ import dupeclean
 
 
 class ZoomableBrowser(QTextBrowser):
-    """Visualizador rich-text com suporte a zoom proporcional via Ctrl + Scroll e Ctrl +/-."""
+    """Rich-text viewer with proportional zoom via Ctrl + scroll and Ctrl +/-."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -34,7 +34,7 @@ class ZoomableBrowser(QTextBrowser):
         self.setFrameShape(QFrame.Shape.NoFrame)
 
     def set_styled_html(self, body_html: str) -> None:
-        """Define o HTML base e aplica a escala de zoom atual a todos os estilos CSS."""
+        """Set the base HTML and apply the current zoom scale to all CSS styles."""
         self._body_html = body_html
         self._apply_zoom()
 
@@ -438,17 +438,11 @@ class HelpDialog(QDialog):
         else:
             browser.reset_zoom()
 
-    def open_tab(self, index: int):
-        """Open the dialog on the specified tab."""
-        if 0 <= index < self.tabs.count():
-            self.tabs.setCurrentIndex(index)
-        self.exec()
-
     # -----------------------------------------------------------------
     # Tab Builders with Rich Text HTML
     # -----------------------------------------------------------------
     def _create_browser(self, html: str) -> QWidget:
-        """Cria um visualizador rich-text com suporte a rolagem suave e zoom."""
+        """Create a rich-text viewer with smooth scrolling and zoom."""
         browser = ZoomableBrowser()
         browser.setFrameShape(QFrame.Shape.NoFrame)
         browser.viewport().setAutoFillBackground(False)

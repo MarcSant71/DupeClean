@@ -12,14 +12,13 @@ import queue
 import threading
 import time
 from collections import defaultdict
-from typing import List, Callable, Optional, Tuple, Dict, Any
+from typing import List, Callable, Optional, Tuple
 import xxhash
 from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_size
-from dupeclean.core.cache import AsyncBatchWriter, CacheManager
+from dupeclean.core.cache import CacheManager
 from dupeclean.core.error_logger import log_file_error
-from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.scanner import get_volume_capabilities
 from dupeclean.core.io_scheduler import DeviceScheduler
-
 
 
 def _open_sequential_unbuffered(path):
@@ -63,8 +62,8 @@ def _capture_fstat_ids(f, rec: FileRecord) -> None:
         pass
 
 # Size threshold for small/medium files (read in full in a single pass in Stage 2 via fast-path)
-PREHASH_CHUNK = 4096  # 4 KB (Head 4 KB + Tail 4 KB para arquivos > 256 KB)
-FAST_PATH_SIZE = 256 * 1024  # 256 KB (evita dupla abertura/leitura de fotos pequenas e documentos)
+PREHASH_CHUNK = 4096  # 4 KB (head 4 KB + tail 4 KB for files > 256 KB)
+FAST_PATH_SIZE = 256 * 1024  # 256 KB (avoids opening/reading small photos and documents twice)
 
 # Streaming read buffer (2 MB reduces ReadFile syscalls 4x on multi-GB files at ~16 MB total RAM across 8 workers)
 STREAM_BUFFER_SIZE = 2 * 1024 * 1024
@@ -76,7 +75,7 @@ def _read_signature(args: Tuple[FileRecord, Optional[Callable[[], bool]]]) -> Op
     - Files <= 256 KB: read the entire content at once and compute the full hash (is_full=True).
     - Files > 256 KB: read the first 4 KB and last 4 KB (Head + Tail) (is_full=False),
       discarding 99.9% of false positives before full streaming in Stage 3.
-    Retorna (rec, hash_value, is_full) ou None em caso de erro de I/O ou cancelamento.
+    Returns (rec, hash_value, is_full), or None on an I/O error or cancellation.
     """
     rec, stop_check = args
     if stop_check and stop_check():
@@ -112,7 +111,7 @@ def _read_signature(args: Tuple[FileRecord, Optional[Callable[[], bool]]]) -> Op
         return None
 
 
-# Alias para retrocompatibilidade interna
+# Alias kept for internal backward compatibility
 _read_header_hash = _read_signature
 
 
@@ -149,15 +148,8 @@ def _compute_full_hash_worker(
         return None
 
 
-def _compute_full_hash(args: Tuple[FileRecord, Optional[Callable[[], bool]]]) -> Optional[Tuple[FileRecord, str]]:
-    """Compute the full streaming xxHash64 hash of a file with instant interruption (compatible public API)."""
-    rec, stop_check = args
-    mv = bytearray(STREAM_BUFFER_SIZE)
-    return _compute_full_hash_worker(rec, mv, stop_check)
-
-
 def _emit_progress(cb: Optional[Callable], msg: str, curr: int, tot: int, stage_idx: int):
-    """Dispara callback de progresso garantindo compatibilidade com assinaturas de 3 ou 4 argumentos."""
+    """Call the progress callback, supporting both 3- and 4-argument signatures."""
     if not cb:
         return
     try:
@@ -193,7 +185,7 @@ def find_exact_duplicates(
         for rec in records:
             by_size[rec.size].append(rec)
 
-        # Filtrar apenas tamanhos que possuem 2 ou mais arquivos
+        # Keep only sizes shared by 2 or more files
         candidates_by_size = [files for size, files in by_size.items() if len(files) > 1]
         total_candidates = sum(len(f) for f in candidates_by_size)
 
@@ -495,7 +487,7 @@ def find_exact_duplicates(
             return []
 
         # -------------------------------------------------------------------------
-        # Montagem dos Grupos de Duplicatas Definitivos
+        # Build the final duplicate groups
         # -------------------------------------------------------------------------
         duplicate_groups: List[DuplicateGroup] = []
         group_id = 1

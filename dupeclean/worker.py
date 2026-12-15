@@ -25,7 +25,6 @@ from dupeclean.core.cache import CacheManager
 class ScanWorker(QThread):
     """Execute scanning and GPU processing in the background with multi-stage telemetry."""
     
-    progress_status = Signal(str, "qint64", "qint64")                    # (message, current_item, total_items)
     progress_stage = Signal(str, "qint64", "qint64", int, int)           # (message, current_item, total_items, stage_num, total_stages)
     folder_counts_ready = Signal(dict)                                   # ({folder_path: file_count})
     scan_finished = Signal(list)                               # (List[DuplicateGroup])

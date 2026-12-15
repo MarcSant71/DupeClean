@@ -65,11 +65,11 @@ def prune_old_logs(logs_dir: Path, max_age_days: int = 7) -> int:
 
 def sanitize_text(raw_text: str, project_root: Optional[Path] = None) -> str:
     """
-    Aplica filtros de privacidade em conformidade rigorosa com a LGPD:
+    Applies privacy filters in strict compliance with data protection law (LGPD):
     - Masks the Windows username (%USERNAME% / Home).
     - Converts absolute source code paths into project-relative paths.
     - Masks local user folder/file paths ([REDACTED_PATH]).
-    - Mascara caminhos UNC de rede ([REDACTED_UNC_PATH]).
+    - Masks network UNC paths ([REDACTED_UNC_PATH]).
     """
     if not raw_text:
         return ""
@@ -102,11 +102,11 @@ def sanitize_text(raw_text: str, project_root: Optional[Path] = None) -> str:
             sanitized = sanitized.replace(v + "/", "")
             sanitized = sanitized.replace(v, ".")
 
-    # 3. Simplifica caminhos do runtime Python / site-packages
+    # 3. Shorten Python runtime / site-packages paths
     sanitized = re.sub(r'["\'][^"\']*[\\/]site-packages[\\/]([^"\']+)["\']', r'"site-packages/\1"', sanitized)
     sanitized = re.sub(r'["\'][^"\']*[\\/]Lib[\\/]([^"\']+)["\']', r'"python-lib/\1"', sanitized)
 
-    # 4. Mascara caminhos de rede UNC: \\server\share\...
+    # 4. Mask network UNC paths: \\server\share\...
     sanitized = re.sub(r'(\\\\[A-Za-z0-9_.\-]+(?:\\[^\s"\'\r\n\t]+)*)', r'[REDACTED_UNC_PATH]', sanitized)
 
     # 5. Mask local user drive paths: [A-Za-z]:\...
@@ -117,7 +117,7 @@ def sanitize_text(raw_text: str, project_root: Optional[Path] = None) -> str:
         ext = ext_match.group(1).lower() if ext_match else ""
         return f"[REDACTED_PATH/*{ext}]" if ext else "[REDACTED_PATH]"
 
-    # Mascara caminhos delimitados por aspas
+    # Mask quoted paths
     sanitized = re.sub(r'["\'][A-Za-z]:\\[^"\'\r\n\t]+["\']', _path_replacer, sanitized)
     # Mask stray paths in text that do not belong to the project
     sanitized = re.sub(r'(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\s"\'\r\n\t,;:]+)', _path_replacer, sanitized)

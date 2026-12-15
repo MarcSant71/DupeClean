@@ -1,12 +1,12 @@
 """
-Hardware Gatekeeper para o DupeClean.
+Hardware gatekeeper for DupeClean.
 Ensures execution runs on NVIDIA RTX 30, 40, or 50 series GPUs when available,
-(Compute Capability >= 8.6 - Ampere, Ada Lovelace, Blackwell) e vincula
+(Compute Capability >= 8.6 - Ampere, Ada Lovelace, Blackwell), with
 in-process PyTorch binding directly to CUDA device 0.
 """
 
 import os
-from typing import Tuple, Dict, Any, Optional
+from typing import Tuple, Dict, Any
 
 
 def enforce_high_performance_gpu():
@@ -61,8 +61,8 @@ def get_compute_device() -> Tuple[str, Any]:
 def check_gpu_compatibility() -> Tuple[bool, str, Dict[str, Any]]:
     """
     Inspects available graphics hardware for engine selection (CUDA RTX or CPU Fallback).
-    Executado em segundo plano pelo HardwareInitWorker enquanto a Splash Screen anima.
-    Retorna (pode_iniciar, mensagem_erro, info_hardware).
+    Runs in the background in HardwareInitWorker while the splash screen animates.
+    Returns (can_start, error_message, hardware_info).
     """
     enforce_high_performance_gpu()
 
@@ -175,7 +175,7 @@ def _compute_pyav_recycle_per_worker(ram_gb: float) -> int:
 def get_optimal_gpu_budgets() -> Dict[str, Any]:
     """
     Dynamically computes memory budgets, batch sizes, and worker-process recycle cadences
-    baseando-se no dispositivo ativo (GPU RTX em VRAM ou fallback em CPU) e na RAM do sistema.
+    based on the active device (RTX GPU VRAM or CPU fallback) and the system RAM.
     """
     ram_gb = get_system_ram_gb()
     pyav_recycle_per_worker = _compute_pyav_recycle_per_worker(ram_gb)

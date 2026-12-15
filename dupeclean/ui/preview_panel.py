@@ -3,19 +3,15 @@ Side preview panel (Preview Panel) for images and videos
 with asynchronous rendering, in-memory LRU cache, and strict aspect-ratio preservation.
 """
 
-import io
-import os
-import sys
-from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 from collections import OrderedDict
 
 from PIL import Image, ImageFile, ImageOps
-from PySide6.QtCore import Qt, Signal, Slot, QThread, QObject, QSize, QPointF, QRectF
-from PySide6.QtGui import QPixmap, QImage, QColor, QFont, QPainter, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, Signal, Slot, QThread, QPointF, QRectF
+from PySide6.QtGui import QPixmap, QImage, QPainter, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QStackedLayout, QLabel, QPushButton,
-    QFrame, QSizePolicy, QApplication
+    QVBoxLayout, QHBoxLayout, QStackedLayout, QLabel, QPushButton,
+    QFrame, QSizePolicy
 )
 
 from dupeclean.core.error_logger import log_file_error
@@ -30,8 +26,8 @@ ensure_heif_registered()
 
 class AspectRatioPixmapLabel(QLabel):
     """
-    QLabel que renderiza dinamicamente a imagem com aspect ratio preservado,
-    suportando zoom suave (Ctrl + Scroll / Ctrl +/- / duplo clique) e pan com arraste.
+    QLabel that renders the image dynamically with its aspect ratio preserved,
+    with smooth zoom (Ctrl + scroll / Ctrl +/- / double-click) and drag to pan.
     """
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -405,7 +401,7 @@ class PreviewPanel(QFrame):
 
         main_layout.addWidget(self.image_container, stretch=1)
 
-        # 3. Card Inferior de Metadados
+        # 3. Bottom metadata card
         self.meta_card = QFrame()
         self.meta_card.setStyleSheet(
             "QFrame {"
@@ -441,10 +437,10 @@ class PreviewPanel(QFrame):
 
         main_layout.addWidget(self.meta_card)
 
-        # Inicializa em estado limpo
+        # Start in the empty state
         self.clear()
 
-        # Atalhos de zoom para o painel de preview quando focado
+        # Zoom shortcuts for the preview panel when it has focus
         for seq in ("Ctrl++", "Ctrl+="):
             sc = QShortcut(QKeySequence(seq), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -463,7 +459,7 @@ class PreviewPanel(QFrame):
         self.closed.emit()
 
     def load_file(self, file_rec: Optional[FileRecord]):
-        """Solicita o carregamento do preview do arquivo."""
+        """Request loading the preview of a file."""
         if not file_rec or not file_rec.path.exists():
             self.clear()
             return
@@ -474,7 +470,7 @@ class PreviewPanel(QFrame):
         # 1. Check in-memory LRU cache (0 ms)
         if cache_key in self._lru_cache:
             pixmap, meta = self._lru_cache[cache_key]
-            # Move para o final (mais recentemente usado)
+            # Move to the end (most recently used)
             self._lru_cache.move_to_end(cache_key)
             self._display_preview(file_rec, pixmap, meta)
             return
@@ -483,7 +479,7 @@ class PreviewPanel(QFrame):
         self._current_token += 1
         token = self._current_token
 
-        # Feedback visual sutil sem encolher/ocultar a imagem anterior enquanto a nova decodifica
+        # Subtle visual feedback without shrinking/hiding the previous image while the new one decodes
         ext = file_rec.ext.lower()
         is_video = ext in VIDEO_EXTENSIONS
         icon = "🎬" if is_video else "🖼️"
@@ -553,7 +549,7 @@ class PreviewPanel(QFrame):
             self.meta_card.setVisible(True)
 
     def clear(self):
-        """Limpa o preview atual e retorna para o estado inicial."""
+        """Clear the current preview and return to the empty state."""
         self._current_file = None
         self._current_token += 1
         self.lbl_image.set_pixmap(None)

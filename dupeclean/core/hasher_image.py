@@ -1,8 +1,8 @@
 """
-Extrator de Assinaturas Visuais Híbridas de Imagens via GPU (RTX Tensor Cores + CPU Fallback).
-Combina embeddings semânticos DINOv2-ViT-S/14 (384-D, FlashAttention FP16) com DCT 2D YCbCr
-e vetor de cor assinado (384-D) em uma assinatura compacta de 768-D (1.536 bytes em FP16),
-detectando duplicatas redimensionadas, recortadas, com marca d'água, rajadas e .heic nativos.
+Hybrid visual signature extractor for images on the GPU (RTX Tensor Cores + CPU fallback).
+Combines DINOv2-ViT-S/14 semantic embeddings (384-D, FlashAttention FP16) with a YCbCr 2D DCT
+and signed color vector (384-D) into a compact 768-D signature (1,536 bytes in FP16),
+detecting resized, cropped, watermarked, burst and native .heic duplicates.
 """
 
 from typing import Dict, List, Callable, Optional, Set, Tuple
@@ -12,23 +12,22 @@ import math
 import time
 import queue
 import threading
-from PIL import Image, ImageFile, ImageOps
+from PIL import Image, ImageFile
 import torch
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 import numpy as np
 
-from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_size
+from dupeclean.core.models import FileRecord, format_size
 from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.hardware import (
     choose_embedding_storage_device,
     get_compute_device,
     get_optimal_gpu_budgets,
 )
-from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.scanner import get_volume_capabilities
 from dupeclean.core.io_scheduler import DeviceScheduler
 from dupeclean.core.cache import (
-    AsyncBatchWriter,
     CacheManager,
     _get_drive_volume_id,
     _open_random_binary,
@@ -81,7 +80,7 @@ _EXIF_TRANSPOSE_MAP = {
 
 
 def _to_opaque_rgb(img: Image.Image) -> Image.Image:
-    """Converte qualquer modo (alpha, paleta transparente ou 16-bit) para RGB em fundo neutro."""
+    """Convert any mode (alpha, transparent palette or 16-bit) to RGB on a neutral background."""
     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (128, 128, 128))

@@ -3,7 +3,7 @@ Smooth, pixel-perfect Progress Bar with strict geometric clipping and rounded pi
 Eliminates Qt Stylesheet square-corner artifacts and overflow in indeterminate mode.
 """
 
-from PySide6.QtCore import Qt, QRectF, QTimer
+from PySide6.QtCore import QRectF, QTimer
 from PySide6.QtGui import QPainter, QPainterPath, QColor, QPen, QBrush
 from PySide6.QtWidgets import QProgressBar
 
@@ -11,9 +11,8 @@ from PySide6.QtWidgets import QProgressBar
 class SmoothProgressBar(QProgressBar):
     """
     Custom progress bar with continuous pill-shaped rounded ends.
-    Garante que tanto no modo determinado (com contagem) quanto no modo indeterminado
-    (busca de arquivos) o preenchimento respeite rigorosamente os limites e as curvas
-    da geometria externa, sem vazamentos ou cantos retos.
+    In both determinate mode (with a count) and indeterminate mode (file search), the fill
+    stays strictly within the outer shape's bounds and curves, with no overflow or square corners.
     In indeterminate mode, the animation glides continuously from left to right.
     """
 
@@ -90,7 +89,7 @@ class SmoothProgressBar(QProgressBar):
         groove_path = QPainterPath()
         groove_path.addRoundedRect(rect, radius, radius)
 
-        # 1. Fundo escuro do trilho
+        # 1. Dark track background
         painter.fillPath(groove_path, QBrush(QColor("#18181b")))
 
         # 2. Inner clipping mask (strictly prevents fill overflow)
@@ -104,7 +103,7 @@ class SmoothProgressBar(QProgressBar):
 
         # 3. Cyan fill rendering
         if self.minimum() == 0 and self.maximum() == 0:
-            # Modo Indeterminado: bloco pill correndo continuamente da esquerda para a direita
+            # Indeterminate mode: a pill-shaped block gliding continuously from left to right
             chunk_w = max(36.0, inner_rect.width() * 0.30)
             cycle = inner_rect.width()
             offset = (self._anim_pos % 1.0) * cycle
@@ -132,6 +131,6 @@ class SmoothProgressBar(QProgressBar):
 
         painter.restore()
 
-        # 4. Borda externa suave
+        # 4. Soft outer border
         pen = QPen(QColor("#3f3f46"), 1.0)
         painter.strokePath(groove_path, pen)

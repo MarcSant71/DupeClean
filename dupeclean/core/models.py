@@ -71,11 +71,3 @@ class DuplicateGroup:
         # Keep the largest or first file intact
         return sum(sizes) - max(sizes)
 
-
-@dataclass
-class ScanProgress:
-    stage: str
-    current_item: int
-    total_items: int
-    current_path: str = ""
-    message: str = ""

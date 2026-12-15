@@ -1,6 +1,6 @@
 """
 Validator, structural contract, and migration manager for database.sqlite.
-Garante no startup que bancos antigos ou restaurados atendam à estrutura esperada
+On startup, ensures that old or restored databases match the structure expected
 by the current executable version, safely migrating or resetting the cache
 when incompatible/corrupted (preserving user settings).
 """
@@ -181,7 +181,7 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
 def _inspect_schema(conn: sqlite3.Connection) -> Tuple[bool, bool, str]:
     """
     Checks tables, primary keys, required columns, and indexes.
-    Retorna (tables_and_cols_ok, indexes_ok, detail_reason).
+    Returns (tables_and_cols_ok, indexes_ok, detail_reason).
     """
     existing_tables = {
         row[0]
@@ -242,7 +242,7 @@ def _set_signature_version_v2(conn: sqlite3.Connection, invalidate_if_needed: bo
 
 
 def _migrate_0_to_1(conn: sqlite3.Connection) -> None:
-    """Adapta bancos legados sem PRAGMA user_version para a estrutura v1."""
+    """Bring legacy databases without PRAGMA user_version to the v1 structure."""
     _create_all_tables(conn)
     _add_missing_columns(conn)
     _ensure_indexes(conn)

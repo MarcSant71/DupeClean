@@ -13,7 +13,6 @@ from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures.process import BrokenProcessPool
-from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Callable
 import numpy as np
 import torch
@@ -39,7 +38,7 @@ from dupeclean.core.cache import (
     _select_cache_io_workers,
     compute_prefix_hash_from_stream,
 )
-from dupeclean.core.scanner import get_storage_kind, get_volume_capabilities
+from dupeclean.core.scanner import get_volume_capabilities
 from dupeclean.core.io_scheduler import interleave_by_device
 from dupeclean.core.neural_backbone import (
     compute_hybrid_visual_embeddings,
@@ -68,37 +67,6 @@ VIDEO_ALPHA = 1.0
 # so one bad file can never freeze the whole scan. Normal decodes take < 1 s (CUVID) to a few seconds (CPU 4K).
 VIDEO_TASK_TIMEOUT_S = 120.0
 _HUNG_DECODE_REASON = "Decoder hung for more than {:.0f}s in isolated PyAV worker (tombstoned)"
-
-
-def get_video_duration(path: Path) -> Optional[float]:
-    """Get video duration natively in memory via PyAV with minimal I/O."""
-    is_dav = path.suffix.lower() == ".dav"
-    options = {"probesize": "65536", "analyzeduration": "0"} if is_dav else None
-    try:
-        container = av.open(str(path), options=options)
-        dur = float(container.duration) / 1000000.0 if container.duration else None
-        if dur is None and container.streams.video:
-            s = container.streams.video[0]
-            if s.duration and s.time_base:
-                dur = float(s.duration * s.time_base)
-        container.close()
-        return dur
-    except Exception:
-        return None
-
-
-def extract_video_frames_and_duration(
-    path: Path,
-    num_samples: int = 5
-) -> Optional[Tuple[float, np.ndarray]]:
-    """Compatible direct path-based extraction function."""
-    res = _worker_decode_path(str(path))
-    if res is None:
-        return None
-    _, dur, arr, *_ = res
-    if arr is None or dur == -1.0:
-        return None
-    return dur, arr
 
 
 def _terminate_pool_processes(executor: Optional[ProcessPoolExecutor]) -> None:

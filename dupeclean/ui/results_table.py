@@ -11,7 +11,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import os
 import subprocess
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -254,24 +254,6 @@ class ResultsModel(QAbstractTableModel):
         entry = self._entries[self._row_group[row]]
         orig_fi = entry.display_order[fi_vis] if entry.display_order is not None else fi_vis
         return entry, orig_fi, entry.files[orig_fi]
-
-    def row_for_group_file(self, group_id: int, file_idx: int = 0) -> int:
-        """Locate the flat row index of a file inside a given group_id (used by tests/navigation)."""
-        for gi, entry in enumerate(self._entries):
-            if entry.group.group_id == group_id:
-                for row_idx in range(len(self._row_group)):
-                    if self._row_group[row_idx] == gi and self._row_file[row_idx] == file_idx:
-                        return row_idx
-        return -1
-
-    def row_for_group(self, group_id: int) -> int:
-        """Locate the flat row index of a group header row."""
-        for gi, entry in enumerate(self._entries):
-            if entry.group.group_id == group_id:
-                for row_idx in range(len(self._row_group)):
-                    if self._row_group[row_idx] == gi and self._row_file[row_idx] < 0:
-                        return row_idx
-        return -1
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         if not index.isValid():
@@ -599,7 +581,6 @@ class _ResultsCellDelegate(QStyledItemDelegate):
 class _VirtualResultsView(QTableView):
     """High-throughput QTableView painting full-width collapsible group headers."""
 
-    header_sort_requested = Signal(int)
     direct_sort_requested = Signal(int, object)
 
     def __init__(self, model: ResultsModel, parent=None):
@@ -945,11 +926,6 @@ class ResultsWidget(QWidget):
     def has_selected_files(self) -> bool:
         return self._selected_count > 0
 
-    def get_selected_count(self) -> int:
-        return self._selected_count
-
-    def get_selected_bytes(self) -> int:
-        return self._selected_bytes
 
     def expand_all(self):
         self.model.set_all_expanded(True)

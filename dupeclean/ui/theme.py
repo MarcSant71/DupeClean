@@ -1,5 +1,5 @@
 """
-Tema Dark Moderno com paleta profissional.
+Modern dark theme with a professional palette.
 """
 
 from PySide6.QtWidgets import QProxyStyle, QStyle
@@ -380,7 +380,7 @@ QMenu::separator {
     margin: 4px 6px;
 }
 
-/* Divisores de Splitter (Vertical e Horizontal) */
+/* Splitter handles (vertical and horizontal) */
 QSplitter::handle {
     background-color: transparent;
 }
@@ -481,21 +481,3 @@ def create_warning_icon():
         painter.end()
         icon.addPixmap(pixmap)
     return icon
-
-
-class AlwaysUnderlineShortcutStyle(QProxyStyle):
-    """Ensure button shortcut mnemonics (&Yes/&No) always render underlined on Windows."""
-
-    def styleHint(self, hint, option=None, widget=None, returnData=None):
-        if hint == QStyle.StyleHint.SH_UnderlineShortcut:
-            return 1
-        return super().styleHint(hint, option, widget, returnData)
-
-
-def apply_app_theme(app):
-    """Apply the base shortcut-underline proxy style and the dark QSS theme."""
-    app.setStyle(AlwaysUnderlineShortcutStyle())
-    app.setStyleSheet(DARK_THEME_QSS)
-
-
-

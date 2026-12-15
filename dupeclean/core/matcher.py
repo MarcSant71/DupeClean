@@ -1,5 +1,5 @@
 """
-Agrupador e Comparador Matricial por Similaridade na GPU.
+GPU matrix similarity comparer and grouper.
 Performs upper-triangular tensor multiplication in VRAM with single-pass sparse edge extraction
 (eliminating redundant Pass-2 GEMMs on sparse libraries) and complete-linkage clique clustering.
 Strictly enforces Reference Folder (Ref) policies and universal CPU fallback parity.
@@ -16,7 +16,7 @@ from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode
 
 def _fast_gpu_greedy_clique(cand_sims: torch.Tensor, thresh: float) -> torch.Tensor:
     """
-    Calcula na GPU um clique maximal garantido onde TODOS os pares selecionados possuem
+    Computes on the GPU a guaranteed maximal clique where ALL selected pairs have
     mutual similarity >= thresh (strictly eliminates false positives and indirect chaining).
     """
     K = cand_sims.shape[0]
@@ -557,14 +557,14 @@ def cluster_by_similarity(
     _node_weights: Optional[List[int]] = None,
 ) -> List[DuplicateGroup]:
     """
-    Calcula similaridade por cosseno em blocos GEMM triangulares superiores na GPU
-    e agrupa duplicatas via Cohesive Clique Clustering (Complete Linkage).
-    - Colapsa embeddings idênticos antes do GEMM (até 100x menos FLOPs/arestas em bibliotecas com cópias).
-    - Passada 1 calcula apenas o triângulo superior (2x menos FLOPs/VRAM) e aplica
-      o filtro de duração apenas nos pares candidatos (nonzero), capturando arestas esparsas.
-    - Para bibliotecas normais (<= 2M arestas), resolve todos os cliques diretamente das
-      arestas da Passada 1 sem precisar repetir o GEMM N×N na Passada 2.
-    - Mantém fallback automático para Passada 2 em lote em grafos ultradensos.
+    Computes cosine similarity in upper-triangular GEMM blocks on the GPU
+    and groups duplicates via Cohesive Clique Clustering (complete linkage).
+    - Collapses identical embeddings before the GEMM (up to 100x fewer FLOPs/edges in libraries with copies).
+    - Pass 1 computes only the upper triangle (2x fewer FLOPs/VRAM) and applies
+      the duration filter only to candidate pairs (nonzero), capturing sparse edges.
+    - For normal libraries (<= 2M edges), resolves every clique directly from the
+      Pass 1 edges without repeating the N×N GEMM in Pass 2.
+    - Keeps an automatic batched Pass 2 fallback for ultra-dense graphs.
     """
     n = len(records)
     if n <= 1 or embeddings.shape[0] != n:
@@ -1079,12 +1079,12 @@ def apply_reference_rules(group: DuplicateGroup) -> Set[Path]:
     Return the set of files that MAY be selected for deletion,
     GUARANTEEING that no file from a Reference folder is ever marked.
     
-    Regra:
+    Rule:
     - If Reference files exist in the group:
       -> NO reference file is selected.
       -> All normal (non-reference) files are marked for deletion.
     - If NO Reference files exist:
-      -> Preserva o mais novo (ou maior) e marca o restante.
+      -> Keep the newest (or largest) and mark the rest.
     """
     ref_files = [f for f in group.files if f.is_reference]
     non_ref_files = [f for f in group.files if not f.is_reference]
@@ -1133,7 +1133,7 @@ def filter_reference_groups(groups: List[DuplicateGroup]) -> List[DuplicateGroup
             # Elect the canonical reference file (shortest path length and oldest timestamp)
             canonical_ref = min(ref_files, key=lambda f: (len(str(f.path)), f.mtime))
 
-            # Grupo definitivo: 1 arquivo mestre travado + arquivos duplicados das pastas de destino
+            # Final group: 1 locked master file + duplicate files from the target folders
             new_files = [canonical_ref] + non_ref_files
             filtered_groups.append(DuplicateGroup(
                 group_id=new_group_id,

@@ -345,7 +345,7 @@ class FolderPanel(QWidget):
 
     def add_excluded_path(self, path: Path):
         path_str = os.path.normpath(str(path))
-        # Evita duplicatas
+        # Skip folders already in the list
         for idx in range(self.list_excluded.count()):
             if self.list_excluded.item(idx).text().lower() == path_str.lower():
                 return

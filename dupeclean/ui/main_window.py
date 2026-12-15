@@ -7,17 +7,15 @@ similarity slider, and folder panel with Reference protection and Drag & Drop.
 from collections import deque
 import html
 import os
-import shutil
 import time
 from pathlib import Path
 from typing import Deque, Dict, Any, List, Optional, Tuple
-import send2trash
 
-from PySide6.QtCore import Qt, Slot, QTimer, QSize, QUrl, QRectF, QPoint, QObject, QEvent
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QFont, QPen, QColor, QDesktopServices, QBrush
+from PySide6.QtCore import Qt, Slot, QTimer, QSize, QRectF, QPoint, QObject, QEvent
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QListWidget,
-    QListWidgetItem, QPushButton, QLabel, QSlider, QProgressBar,
+    QListWidgetItem, QPushButton, QLabel, QSlider,
     QMessageBox, QFileDialog, QSplitter, QFrame, QSizePolicy, QMenu,
     QApplication, QStyledItemDelegate, QStyle, QStyleOptionViewItem,
 )
@@ -204,7 +202,7 @@ class StageRateTracker:
 
 
 class MainWindow(QMainWindow):
-    """Janela principal do aplicativo DupeClean."""
+    """DupeClean main window."""
 
     @staticmethod
     def _create_app_icon() -> QIcon:
@@ -419,7 +417,7 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(15, 15, 15, 15)
         right_layout.setSpacing(10)
 
-        # 2.1 Action Bar (Compacto e Responsivo)
+        # 2.1 Action bar (compact and responsive)
         top_bar_layout = QHBoxLayout()
         top_bar_layout.setContentsMargins(0, 0, 0, 0)
         top_bar_layout.setSpacing(8)
@@ -531,14 +529,14 @@ class MainWindow(QMainWindow):
 
         right_layout.addLayout(top_bar_layout)
 
-        # 2.2 Splitter vertical: Resultados+Preview (cima) e Pastas (baixo)
+        # 2.2 Vertical splitter: results + preview (top) and folders (bottom)
         self.v_splitter = QSplitter(Qt.Orientation.Vertical)
 
-        # Splitter horizontal no topo: Tabela de Resultados (esquerda) e Preview (direita)
+        # Horizontal splitter on top: results table (left) and preview (right)
         self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.h_splitter.setChildrenCollapsible(True)
 
-        # Tabela de Resultados
+        # Results table
         self.results_widget = ResultsWidget()
         self.results_widget.selection_changed.connect(self._on_selection_changed)
         self.results_widget.selection_progress.connect(self._on_operation_progress)
@@ -574,7 +572,7 @@ class MainWindow(QMainWindow):
         stage_layout.setContentsMargins(0, 0, 0, 0)
         stage_layout.setSpacing(6)
 
-        # Linha 1: Current Stage
+        # Row 1: current stage
         self.lbl_stage_current = QLabel("Current Stage:")
         self.lbl_stage_current.setStyleSheet("color: #a1a1aa; font-size: 11px; font-weight: 500;")
         self.lbl_stage_current.setMinimumWidth(84)
@@ -595,7 +593,7 @@ class MainWindow(QMainWindow):
         stage_layout.addWidget(self.progress_current, 0, 1)
         stage_layout.addWidget(self.lbl_pct_current, 0, 2)
 
-        # Linha 2: All Stages
+        # Row 2: all stages
         self.lbl_stage_all = QLabel("All Stages:")
         self.lbl_stage_all.setStyleSheet("color: #a1a1aa; font-size: 11px; font-weight: 500;")
         self.lbl_stage_all.setMinimumWidth(84)
@@ -616,7 +614,7 @@ class MainWindow(QMainWindow):
         stage_layout.addWidget(self.progress_all, 1, 1)
         stage_layout.addWidget(self.lbl_pct_all, 1, 2)
 
-        # Alias progress_bar aponta para progress_all para retrocompatibilidade
+        # progress_bar is an alias of progress_all, kept for backward compatibility
         self.progress_bar = self.progress_all
 
         # Retain 2-row height across hidden/single-stage states so the bottom splitter never jumps
@@ -716,7 +714,7 @@ class MainWindow(QMainWindow):
         self.current_mode = new_mode
         self.folder_panel.reset_folder_counts()
 
-        # Exibe o controle de sensibilidade (slider) apenas para modos visuais
+        # Show the sensitivity slider only in the visual modes
         self.container_slider.setVisible(self.current_mode in (ScanMode.IMAGES, ScanMode.VIDEOS))
         # Keeps the grid and status bar 100% intact, with zero response time (0 ms).
 
@@ -790,7 +788,7 @@ class MainWindow(QMainWindow):
                 # Preserve strict scan visual consistency:
                 # Top bar: 'Current Stage:' advances from 0% to 100% of assembly
                 # Bottom bar: 'All Stages:' advances proportionally from previous stages to 100%
-                # Linha de baixo: 'Stage N/N: Loading results (X/Y)...'
+                # Bottom row: 'Stage N/N: Loading results (X/Y)...'
                 display_title = "Loading results"
                 self.lbl_stage_current.setText("Current Stage:")
                 self.lbl_stage_all.setVisible(True)
@@ -909,7 +907,7 @@ class MainWindow(QMainWindow):
 
         self.lbl_status.setText("Ready to scan. Add folders above.")
 
-        # Persiste o estado limpo das pastas no banco local
+        # Save the cleared folder list to the local database
         try:
             cache = CacheManager()
             cache.save_setting("saved_folders", self.folder_panel.export_state())
@@ -1056,7 +1054,6 @@ class MainWindow(QMainWindow):
         self._is_scan_mounting = False
         reset_scan_error_count()
         self._stage_rate_tracker.reset()
-        self.current_stage_num = 1
         self.total_stages = 3 if self.current_mode == ScanMode.EXACT else 4
         display_total_stages = self.total_stages + 1
         self.stage_widget.setVisible(True)
@@ -1149,7 +1146,6 @@ class MainWindow(QMainWindow):
 
     @Slot(str, "qint64", "qint64", int, int)
     def _on_stage_progress(self, msg: str, current: int, total: int, stage_num: int, total_stages: int):
-        self.current_stage_num = stage_num
         self.total_stages = total_stages
 
         # Include the final results assembly stage for full consistency with the All Stages bar
@@ -1173,7 +1169,7 @@ class MainWindow(QMainWindow):
                 self.progress_current.setRange(0, 0)
             self.lbl_pct_current.setText("...")
 
-        # 2. Progresso Geral Acumulado (All Stages)
+        # 2. Overall progress (all stages)
         if total_stages > 0:
             fraction = min(1.0, max(0.0, current / total)) if total > 0 else 0.0
             overall_pct = int(min(99, max(0, ((stage_num - 1 + fraction) / display_total_stages) * 100)))
@@ -1416,7 +1412,6 @@ class MainWindow(QMainWindow):
         """Start executing the file action in the background with non-blocking visual feedback."""
         self._action_type = action
         self._action_dest_dir = dest_dir
-        self._action_total = len(paths)
         self._set_action_busy_state(True)
 
         stage_verb_map = {
@@ -1516,40 +1511,6 @@ class MainWindow(QMainWindow):
         dlg = HelpDialog(self.gpu_info, parent=self)
         dlg.exec()
 
-    def _open_help_tab(self, tab_idx: int = 0):
-        """Open the Help and Technical Architecture window on the corresponding tab."""
-        dlg = HelpDialog(self.gpu_info, parent=self)
-        dlg.open_tab(tab_idx)
-
-    def _show_about_dialog(self):
-        """Display the compact About DupeClean dialog."""
-        has_gpu = bool(self.gpu_info.get("has_cuda", False))
-        if has_gpu:
-            gpu_name = self.gpu_info.get("name", "NVIDIA GPU")
-            arch = self.gpu_info.get("arch", "RTX")
-            vram = self.gpu_info.get("vram_gb", 0)
-            hw_line = f"<b>GPU Hardware:</b> {gpu_name} ({arch}, {vram} GB VRAM)<br>"
-        else:
-            hw_line = "<b>Compute Engine:</b> CPU Mode (FP32 Fallback &bull; RTX GPU recommended for superior speed)<br>"
-        text = (
-            f"<h3 style='color: #38bdf8; margin-top: 0px;'>⚡ DupeClean v{__version__}</h3>"
-            f"<p><b>GPU-Powered Duplicate File, Image & Video Finder</b></p>"
-            f"<p>Compares continuous 2D DCT perceptual embeddings (768-D images / 3840-D videos) via "
-            f"dense all-against-all (N &times; N) matrix multiplication on NVIDIA RTX GPUs (CUDA FP16) "
-            f"or universal CPU fallback. An NVIDIA RTX GPU is recommended for superior performance.</p>"
-            f"<hr style='border: none; border-top: 1px solid #3f3f46;'>"
-            f"<p>{hw_line}"
-            f"<b>Developer:</b> Marcelo Santos &bull; Dominio Digital<br>"
-            f"<b>Contact:</b> <a style='color: #38bdf8;' href='mailto:contato@dominiodigital.dev.br'>contato@dominiodigital.dev.br</a><br>"
-            f"<b>Platform:</b> Windows 10 / 11 x64 (Standalone)<br>"
-            f"<b>License:</b> GNU General Public License v3.0 (GPLv3)</p>"
-        )
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle("About DupeClean")
-        msg_box.setTextFormat(Qt.TextFormat.RichText)
-        msg_box.setText(text)
-        msg_box.setIcon(QMessageBox.Icon.Information)
-        msg_box.exec()
 
     @staticmethod
     def _create_status_dot_pixmap(color_hex: str, size: int = 12) -> QPixmap:
@@ -1567,7 +1528,7 @@ class MainWindow(QMainWindow):
         return pixmap
 
     def keyPressEvent(self, event) -> None:
-        """Redireciona atalhos globais de zoom (Ctrl +/-/0) para a grid quando outro widget estiver em foco."""
+        """Route the global zoom shortcuts (Ctrl +/-/0) to the grid when another widget has focus."""
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
                 self.results_widget.tree.zoom_in()

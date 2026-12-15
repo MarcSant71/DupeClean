@@ -15,8 +15,6 @@ else:
 
 import multiprocessing
 import os
-import traceback
-from pathlib import Path
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
@@ -107,7 +105,7 @@ def main():
         except Exception:
             pass
 
-    # Suporte a High DPI no Windows
+    # High DPI support on Windows
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )

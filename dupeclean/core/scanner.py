@@ -1,8 +1,8 @@
 """
-Rastreador de arquivos de alto desempenho (Filesystem Crawler).
-Recursively scans directories using os.scandir with metadata caching
-nativos do Win32 (WIN32_FIND_DATA), eliminando roundtrips de rede via SMB/iSCSI,
-com paralelismo adaptativo para árvores profundas e detecção SSD vs HDD.
+High-performance filesystem crawler.
+Recursively scans directories using os.scandir with native Win32 metadata caching
+(WIN32_FIND_DATA), eliminating network roundtrips over SMB/iSCSI,
+with adaptive parallelism for deep trees and SSD vs HDD detection.
 """
 
 import os
@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import List, Set, Callable, Optional, Dict, Tuple
 from dupeclean.core.models import ScanPath, FileRecord, ScanMode, format_size
 
-# Cache de capacidades de volume por letra de unidade (ex: 'C:\\' -> ('NTFS', True))
+# Volume capabilities cached per drive letter (e.g. 'C:\\' -> ('NTFS', True))
 _VOLUME_CAPS_CACHE: Dict[str, Tuple[str, bool]] = {}
-# Cache de tipo de armazenamento por letra de unidade ('ssd', 'hdd', 'iscsi', 'network', 'unknown')
+# Storage type cached per drive letter ('ssd', 'hdd', 'iscsi', 'network', 'unknown')
 _DRIVE_STORAGE_KIND_CACHE: Dict[str, str] = {}
-# Cache de tipo de armazenamento por letra de unidade (True=SSD/NVMe, False=HDD, None=iSCSI/Rede/Desconhecido)
+# Storage type cached per drive letter (True=SSD/NVMe, False=HDD, None=iSCSI/network/unknown)
 _DRIVE_SSD_CACHE: Dict[str, Optional[bool]] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -52,7 +52,7 @@ def _extract_drive_letter(path: Path) -> str:
 
 def get_volume_capabilities(path: Path) -> Tuple[str, bool]:
     """
-    Detecta o sistema de arquivos do volume (ex: 'NTFS', 'ReFS', 'FAT32', 'exFAT').
+    Detects the volume's file system (e.g. 'NTFS', 'ReFS', 'FAT32', 'exFAT').
     Returns (fs_name, supports_file_id). Cached in memory for zero overhead.
     """
     try:

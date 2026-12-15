@@ -1,12 +1,11 @@
 """
-Gerenciador de Cache Persistente (SQLite WAL).
+Persistent cache manager (SQLite WAL).
 Stores hashes and visual embeddings to avoid unnecessary reprocessing,
 enabling near-instant rescans and full progress retention on cancellation.
 """
 
 import json
 import os
-import queue
 import shutil
 import sqlite3
 import stat
@@ -200,16 +199,6 @@ def _stat_record_file_id(rec: FileRecord) -> None:
         pass
 
 
-def populate_record_file_id(rec: FileRecord) -> None:
-    """Coleta volume_id e file_id reais via os.stat() apenas em volumes NTFS/ReFS."""
-    if rec.volume_id > 0 and rec.file_id > 0:
-        return
-    _, supports_fid = get_volume_capabilities(rec.path)
-    if not supports_fid:
-        return
-    _stat_record_file_id(rec)
-
-
 def compute_prefix_hash_from_bytes(data: bytes) -> str:
     """Compute the fast signature (Head 4KB + Tail 4KB or <=8KB total) from bytes in RAM."""
     if len(data) <= 8192:
@@ -254,37 +243,6 @@ def _open_random_binary(path: Path, size: int):
             os.close(fd)
             raise
     return open(path, "rb", buffering=buffering)
-
-
-def compute_prefix_hash(path: Path, size: int) -> Optional[str]:
-    """
-    Compute the fast signature (Head 4KB + Tail 4KB or <=8KB total) via xxHash64.
-    Used for Tier 3 (L3 Content Sieve) on exFAT/FAT32 volumes or cross-drive copies.
-    """
-    try:
-        with _open_random_binary(path, size) as f:
-            return compute_prefix_hash_from_stream(f, size)
-    except (OSError, PermissionError):
-        return None
-
-
-def _compute_prefix_hash_and_fstat(rec: FileRecord) -> None:
-    """
-    Compute prefix_hash and, on NTFS/ReFS volumes, capture (volume_id, file_id)
-    from the same open handle via os.fstat() to eliminate a second metadata pass.
-    """
-    try:
-        with _open_random_binary(rec.path, rec.size) as f:
-            rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
-            if (rec.volume_id == 0 or rec.file_id == 0) and get_volume_capabilities(rec.path)[1]:
-                try:
-                    st = os.fstat(f.fileno())
-                    rec.volume_id = getattr(st, "st_dev", 0) or 0
-                    rec.file_id = getattr(st, "st_ino", 0) or 0
-                except OSError:
-                    pass
-    except (OSError, PermissionError):
-        rec.prefix_hash = None
 
 
 def _get_drive_volume_id(path: Path, drive_vol_cache: Dict[str, int]) -> int:
@@ -355,7 +313,7 @@ def get_default_cache_db_path() -> Path:
     if getattr(sys, "frozen", False):
         base_dir = Path(sys.executable).parent
     else:
-        base_dir = Path(__file__).resolve().parent.parent.parent  # Raiz do DupeClean
+        base_dir = Path(__file__).resolve().parent.parent.parent  # DupeClean root folder
 
     data_dir = base_dir / "data"
     old_dupeclean_db = data_dir / "DupeClean.db"
@@ -384,7 +342,7 @@ def get_default_cache_db_path() -> Path:
 
 class CacheManager:
     """
-    Gerenciador de cache SQLite de alta performance, thread-safe e resiliente a bibliotecas massivas.
+    High-performance, thread-safe SQLite cache manager, resilient to very large libraries.
     Configured with WAL mode, mmap I/O, safe transactional commit/rollback, and strict connection closing.
     """
 
@@ -400,7 +358,7 @@ class CacheManager:
         """Open and configure a SQLite WAL connection with high-throughput pragmas."""
         conn = sqlite3.connect(str(self.db_path), timeout=60.0)
         conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA busy_timeout = 60000;")  # 60 segundos de espera para locks
+        conn.execute("PRAGMA busy_timeout = 60000;")  # wait up to 60 seconds for locks
         conn.execute("PRAGMA cache_size = -64000;")   # 64 MB RAM page cache (eliminates repeated I/O)
         conn.execute("PRAGMA temp_store = MEMORY;")   # Temporary structures in RAM
         conn.execute("PRAGMA mmap_size = 268435456;") # 256 MB zero-copy memory mapping
@@ -409,7 +367,7 @@ class CacheManager:
     @contextmanager
     def _get_connection(self):
         """
-        Gerenciador de contexto que garante commit em sucesso, rollback em erro
+        Context manager that guarantees commit on success, rollback on error
         and mandatory connection closing to eliminate lock leaks on Windows.
         """
         conn = self._open_configured_connection()
@@ -541,48 +499,6 @@ class CacheManager:
             except Exception:
                 return val_str
 
-    def estimate_file_count(self, scan_paths: List[ScanPath], mode: ScanMode) -> int:
-        """
-        Estima instantaneamente (em <1ms) a contagem de arquivos das pastas selecionadas
-        using scan history and persistent SQLite metadata.
-        Elimina completamente o modo indeterminado (barra que fica quicando) sem tocar no disco.
-        """
-        if not scan_paths:
-            return 0
-
-        # 1. Try retrieving from recent folder history in app_settings
-        saved_counts = self.get_setting("last_folder_counts", {})
-        total_estimate = 0
-        missing_paths = []
-
-        for sp in scan_paths:
-            norm_key = str(sp.path.resolve()).rstrip("\\/")
-            if norm_key in saved_counts and saved_counts[norm_key] > 0:
-                total_estimate += saved_counts[norm_key]
-            else:
-                missing_paths.append(sp)
-
-        if not missing_paths and total_estimate > 0:
-            return total_estimate
-
-        # 2. Fallback: Indexed prefix range count in SQLite (O(log N + K) covering PK index SEARCH)
-        table = "cache_images" if mode == ScanMode.IMAGES else ("cache_videos" if mode == ScanMode.VIDEOS else "cache_exact")
-
-        try:
-            with self._get_connection() as conn:
-                for sp in missing_paths:
-                    low, high = self._prefix_range_bounds(str(sp.path.resolve()).rstrip("\\/") + "\\")
-                    cursor = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE path >= ? AND path < ?;", (low, high))
-                    count = cursor.fetchone()[0]
-                    if count == 0:
-                        alt_table = "cache_exact" if table != "cache_exact" else "cache_images"
-                        cursor = conn.execute(f"SELECT COUNT(*) FROM {alt_table} WHERE path >= ? AND path < ?;", (low, high))
-                        count = cursor.fetchone()[0]
-                    total_estimate += count
-        except Exception:
-            pass
-
-        return total_estimate
 
     @staticmethod
     def _prefix_range_bounds(prefix: str) -> Tuple[str, str]:
@@ -664,57 +580,6 @@ class CacheManager:
                         s_frac, e_frac, done, total_stat,
                     )
 
-    def _populate_prefix_hashes_parallel(
-        self,
-        records: List[FileRecord],
-        stop_check: Optional[Callable[[], bool]] = None,
-        tracker: Optional[_CacheProgressTracker] = None,
-        progress_range: Tuple[float, float] = (0.91, 0.97),
-        progress_label: str = "Checking cache signatures",
-    ) -> None:
-        """Compute prefix_hash (Head 4KB + Tail 4KB) and NTFS fstat in parallel for L3 candidates."""
-        to_hash = [r for r in records if r.prefix_hash is None]
-        if not to_hash or (stop_check and stop_check()):
-            return
-
-        def _hash_one(rec: FileRecord) -> None:
-            if stop_check and stop_check():
-                return
-            _compute_prefix_hash_and_fstat(rec)
-
-        if len(to_hash) <= 32:
-            for r in to_hash:
-                if stop_check and stop_check():
-                    return
-                _hash_one(r)
-            return
-
-        # Sort by directory path to preserve spatial locality on HDDs and iSCSI
-        to_hash.sort(key=lambda r: str(r.path))
-        chunk_size = 512
-        chunks = [to_hash[i:i + chunk_size] for i in range(0, len(to_hash), chunk_size)]
-        total_hash = len(to_hash)
-
-        def _hash_chunk(batch: List[FileRecord]) -> int:
-            for rec in batch:
-                if stop_check and stop_check():
-                    return 0
-                _hash_one(rec)
-            return len(batch)
-
-        workers = _select_cache_io_workers(to_hash)
-        done = 0
-        s_frac, e_frac = progress_range
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for processed in pool.map(_hash_chunk, chunks):
-                if stop_check and stop_check():
-                    return
-                done += processed
-                if tracker:
-                    tracker.emit_range(
-                        f"{progress_label} ({done:,}/{total_hash:,})...",
-                        s_frac, e_frac, done, total_hash,
-                    )
 
     def _prefilter_known_sizes(
         self,
@@ -759,7 +624,7 @@ class CacheManager:
         stop_check: Optional[Callable[[], bool]] = None,
         tracker: Optional[_CacheProgressTracker] = None,
     ) -> None:
-        """Atualiza em lote (volume_id, file_id) para registros legados acertados no L1."""
+        """Batch-update (volume_id, file_id) for legacy records hit in L1."""
         if not backfill_recs or (stop_check and stop_check()):
             return
         self._populate_file_ids_parallel(
@@ -919,7 +784,7 @@ class CacheManager:
             )
 
     # -------------------------------------------------------------------------
-    # 1. Cache para Modo EXATO (xxHash64)
+    # 1. Cache for EXACT mode (xxHash64)
     # -------------------------------------------------------------------------
 
     def get_exact_cache(
@@ -930,7 +795,7 @@ class CacheManager:
     ) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
         """
         Return dictionary {path: (prefix_hash, full_hash)} for valid records.
-        Executa arquitetura L1 -> L2 Lazy:
+        Runs the L1 -> L2 Lazy architecture:
         - L1: Direct lookup by path + size + mtime (zero I/O), with legacy backfill.
         - L2: On-demand NTFS File ID (st_dev + st_ino) resilience for L1 misses only.
         Invalidates if size or mtime changed. Supports atomic cancellation via stop_check.
@@ -1061,7 +926,7 @@ class CacheManager:
         return results
 
     def save_exact_batch(self, entries: List[Tuple]):
-        """Salva ou atualiza hashes em lote no cache exato."""
+        """Insert or update a batch of hashes in the exact cache."""
         if not entries:
             return
         norm_entries = []
@@ -1085,231 +950,9 @@ class CacheManager:
             """, norm_entries)
 
     # -------------------------------------------------------------------------
-    # 2. Cache para Modo IMAGENS (Embeddings 2D-DCT FP16)
+    # 2. Cache for IMAGES mode (2D-DCT FP16 embeddings)
     # -------------------------------------------------------------------------
 
-    def get_image_cache(
-        self,
-        records: List[FileRecord],
-        expected_bytes: Optional[int] = None,
-        progress_callback: Optional[Callable[[str, int, int], None]] = None,
-        stop_check: Optional[Callable[[], bool]] = None
-    ) -> Dict[str, bytes]:
-        """
-        Return dictionary {path: embedding_bytes} for images with valid cache.
-        Valida tamanho em bytes do embedding para garantir compatibilidade estrutural.
-        Runs tri-hybrid architecture L1 -> L2 Lazy -> L3 Parallel:
-        - L1: Direct lookup by path + size + mtime (zero I/O), with legacy backfill.
-        - L2: On-demand NTFS File ID (st_dev + st_ino) resilience for L1 misses.
-        - L3: Content Sieve paralelo por tamanho + prefix_hash (xxHash64) em lote para exFAT/outros volumes.
-        Suporta cancelamento imediato via stop_check.
-        """
-        results: Dict[str, bytes] = {}
-        if not records:
-            return results
-
-        chunk_size = 900
-        total_recs = len(records)
-        backfill_recs: List[FileRecord] = []
-        tracker = _CacheProgressTracker(progress_callback, total_recs, "Checking cache")
-
-        with self._get_connection() as conn:
-            # Cold-start fast-path: skip hundreds of IN-queries when cache table is empty
-            if not self._table_has_rows(conn, "cache_images"):
-                tracker.emit_range(
-                    f"Checking cache ({total_recs:,}/{total_recs:,})...",
-                    0.0, 0.50, total_recs, total_recs,
-                    force=True,
-                )
-                tracker.finish()
-                return results
-
-            # 1. Tier 1 (L1 - In-place Path): Fast direct path lookup
-            for i in range(0, total_recs, chunk_size):
-                if stop_check and stop_check():
-                    return results
-                chunk = records[i:i + chunk_size]
-                placeholders = ",".join("?" for _ in chunk)
-                paths = [str(r.path) for r in chunk]
-                cursor = conn.execute(
-                    f"SELECT path, size, mtime, embedding, volume_id, file_id, prefix_hash FROM cache_images WHERE path IN ({placeholders})",
-                    paths
-                )
-                record_map = {str(r.path): r for r in chunk}
-                for row in cursor.fetchall():
-                    c_path, c_size, c_mtime, emb_blob, c_vol_id, c_f_id, c_prefix = row
-                    rec = record_map.get(c_path)
-                    if rec and rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
-                        is_tombstone = len(emb_blob) == 0
-                        if is_tombstone or expected_bytes is None or len(emb_blob) == expected_bytes:
-                            results[c_path] = emb_blob
-                            if c_vol_id == 0 or c_f_id == 0:
-                                backfill_recs.append(rec)
-
-                done = min(i + chunk_size, total_recs)
-                if done == total_recs or i % 2700 == 0:
-                    tracker.emit_range(
-                        f"Checking cache ({done:,}/{total_recs:,})...",
-                        0.0, 0.50, done, total_recs,
-                        force=(done == total_recs),
-                    )
-
-            if backfill_recs:
-                self._backfill_l1_file_ids(conn, "cache_images", backfill_recs, stop_check=stop_check, tracker=tracker)
-
-            # 2. Tier 2 (L2 - NTFS File ID Lazy): Resilience for moved folders and files on the same volume
-            uncached = [r for r in records if str(r.path) not in results]
-            l2_candidates = self._find_l2_candidates(conn, "cache_images", uncached, stop_check=stop_check, tracker=tracker)
-            if l2_candidates and not (stop_check and stop_check()):
-                l2_matches: List[Tuple[str, FileRecord, bytes, Optional[str]]] = []
-                active_new_paths: Set[str] = set()
-                total_l2 = len(l2_candidates)
-
-                for i in range(0, total_l2, chunk_size):
-                    if stop_check and stop_check():
-                        return results
-                    chunk = l2_candidates[i:i + chunk_size]
-                    unique_fids = list({r.file_id for r in chunk})
-                    placeholders = ",".join("?" for _ in unique_fids)
-                    l2_map: Dict[Tuple[int, int], List[FileRecord]] = defaultdict(list)
-                    for r in chunk:
-                        l2_map[(r.file_id, r.volume_id)].append(r)
-
-                    cursor = conn.execute(
-                        f"SELECT path, size, mtime, embedding, volume_id, file_id, prefix_hash FROM cache_images WHERE file_id IN ({placeholders}) AND file_id != 0",
-                        unique_fids
-                    )
-                    for row in cursor.fetchall():
-                        c_path, c_size, c_mtime, emb_blob, c_vol_id, c_f_id, c_prefix = row
-                        is_tombstone = len(emb_blob) == 0
-                        if not is_tombstone and expected_bytes is not None and len(emb_blob) != expected_bytes:
-                            continue
-                        for rec in l2_map.get((c_f_id, c_vol_id), ()):
-                            if rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
-                                new_path_str = str(rec.path)
-                                results[new_path_str] = emb_blob
-                                active_new_paths.add(new_path_str)
-                                l2_matches.append((c_path, rec, emb_blob, c_prefix))
-
-                    done_l2 = min(i + chunk_size, total_l2)
-                    tracker.emit_range(
-                        f"Checking cache moved files ({done_l2:,}/{total_l2:,})...",
-                        0.80, 0.88, done_l2, total_l2,
-                        force=(done_l2 == total_l2),
-                    )
-
-                dir_cache: Dict[str, bool] = {}
-                renames: List[Tuple[str, int, float, int, int, str]] = []
-                renamed_sources: Set[str] = set()
-                upserts = []
-                stale_candidates: Set[str] = set()
-                for c_path, rec, emb_blob, c_prefix in l2_matches:
-                    new_path_str = str(rec.path)
-                    if (
-                        c_path != new_path_str
-                        and c_path not in active_new_paths
-                        and c_path not in renamed_sources
-                        and not self._path_exists_cached(c_path, dir_cache)
-                    ):
-                        renamed_sources.add(c_path)
-                        renames.append((new_path_str, rec.size, rec.mtime, rec.volume_id, rec.file_id, c_path))
-                    else:
-                        upserts.append((new_path_str, rec.size, rec.mtime, emb_blob, rec.volume_id, rec.file_id, c_prefix))
-                        if c_path != new_path_str:
-                            stale_candidates.add(c_path)
-
-                self._apply_l2_in_place_renames(conn, "cache_images", renames)
-                if upserts:
-                    conn.executemany("""
-                        INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(path) DO UPDATE SET
-                            size=excluded.size, mtime=excluded.mtime, embedding=excluded.embedding,
-                            volume_id=excluded.volume_id, file_id=excluded.file_id,
-                            prefix_hash=COALESCE(excluded.prefix_hash, cache_images.prefix_hash);
-                    """, upserts)
-                if stale_candidates:
-                    self._cleanup_dead_paths(conn, "cache_images", stale_candidates, active_new_paths, dir_cache=dir_cache)
-
-            # 3. Tier 3 (L3 - Parallel Batch Content Sieve): For exFAT, FAT32, or cross-volume copies
-            uncached_l3 = [r for r in records if str(r.path) not in results]
-            if uncached_l3 and not (stop_check and stop_check()) and self._table_has_rows(conn, "cache_images", "prefix_hash IS NOT NULL"):
-                known_sizes = self._prefilter_known_sizes(
-                    conn, "cache_images", uncached_l3, "prefix_hash IS NOT NULL",
-                    tracker=tracker,
-                    progress_range=(0.88, 0.91),
-                    progress_label="Checking cache signatures",
-                    stop_check=stop_check,
-                )
-                if known_sizes and not (stop_check and stop_check()):
-                    sieve_candidates = [r for r in uncached_l3 if r.size in known_sizes]
-                    self._populate_prefix_hashes_parallel(
-                        sieve_candidates,
-                        stop_check=stop_check,
-                        tracker=tracker,
-                        progress_range=(0.91, 0.97),
-                        progress_label="Checking cache signatures",
-                    )
-                    hashed_candidates = [r for r in sieve_candidates if r.prefix_hash]
-                    l3_matched: List[Tuple[FileRecord, bytes]] = []
-                    stale_l3_candidates: Set[str] = set()
-                    active_l3_paths: Set[str] = set()
-                    total_l3 = len(hashed_candidates)
-
-                    for i in range(0, total_l3, chunk_size):
-                        if stop_check and stop_check():
-                            return results
-                        chunk = hashed_candidates[i:i + chunk_size]
-                        unique_hashes = list({r.prefix_hash for r in chunk if r.prefix_hash})
-                        if not unique_hashes:
-                            continue
-                        placeholders = ",".join("?" for _ in unique_hashes)
-                        cursor = conn.execute(
-                            f"SELECT path, size, prefix_hash, embedding FROM cache_images WHERE prefix_hash IN ({placeholders}) AND prefix_hash IS NOT NULL",
-                            unique_hashes
-                        )
-                        match_map: Dict[Tuple[int, str], Tuple[str, bytes]] = {}
-                        for r_path, r_size, r_phash, emb_blob in cursor.fetchall():
-                            is_tombstone = len(emb_blob) == 0
-                            if is_tombstone or expected_bytes is None or len(emb_blob) == expected_bytes:
-                                match_map.setdefault((r_size, r_phash), (r_path, emb_blob))
-
-                        for rec in chunk:
-                            matched = match_map.get((rec.size, rec.prefix_hash))  # type: ignore[arg-type]
-                            if matched is not None:
-                                src_path, emb_blob = matched
-                                new_path_str = str(rec.path)
-                                results[new_path_str] = emb_blob
-                                active_l3_paths.add(new_path_str)
-                                if src_path != new_path_str:
-                                    stale_l3_candidates.add(src_path)
-                                l3_matched.append((rec, emb_blob))
-
-                        done_l3 = min(i + chunk_size, total_l3)
-                        tracker.emit_range(
-                            f"Checking cache signatures ({done_l3:,}/{total_l3:,})...",
-                            0.97, 0.99, done_l3, total_l3,
-                            force=(done_l3 == total_l3),
-                        )
-
-                    if l3_matched:
-                        self._populate_file_ids_parallel([r for r, _ in l3_matched], stop_check=stop_check)
-                        l3_upserts = [
-                            (str(rec.path), rec.size, rec.mtime, emb_blob, rec.volume_id, rec.file_id, rec.prefix_hash)
-                            for rec, emb_blob in l3_matched
-                        ]
-                        conn.executemany("""
-                            INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(path) DO UPDATE SET
-                                size=excluded.size, mtime=excluded.mtime, embedding=excluded.embedding,
-                                volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_images.volume_id END,
-                                file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_images.file_id END,
-                                prefix_hash=excluded.prefix_hash;
-                        """, l3_upserts)
-                        self._cleanup_dead_paths(conn, "cache_images", stale_l3_candidates, active_l3_paths)
-        tracker.finish()
-        return results
 
     def get_image_cache_l1_and_indexes(
         self,
@@ -1469,7 +1112,7 @@ class CacheManager:
             self._cleanup_dead_paths(conn, table, stale_candidates, active_paths)
 
     def save_image_batch(self, entries: List[Tuple]):
-        """Salva lote de embeddings de imagem no cache."""
+        """Save a batch of image embeddings to the cache."""
         if not entries:
             return
         norm_entries = []
@@ -1496,243 +1139,6 @@ class CacheManager:
     # 3. Cache for VIDEOS Mode (Duration + FP16 Composite Embeddings)
     # -------------------------------------------------------------------------
 
-    def get_video_cache(
-        self,
-        records: List[FileRecord],
-        expected_bytes: Optional[int] = None,
-        progress_callback: Optional[Callable[[str, int, int], None]] = None,
-        stop_check: Optional[Callable[[], bool]] = None
-    ) -> Dict[str, Tuple[float, bytes]]:
-        """
-        Return dictionary {path: (duration, embedding_bytes)} for valid cached videos.
-        Valida tamanho em bytes do embedding para garantir compatibilidade estrutural.
-        Runs tri-hybrid architecture L1 -> L2 Lazy -> L3 Parallel:
-        - L1: Direct lookup by path + size + mtime (zero I/O), with legacy backfill.
-        - L2: On-demand NTFS File ID (st_dev + st_ino) resilience for L1 misses.
-        - L3: Content Sieve paralelo por tamanho + prefix_hash (xxHash64) em lote para exFAT/outros volumes.
-        Suporta cancelamento imediato via stop_check.
-        """
-        results: Dict[str, Tuple[float, bytes]] = {}
-        if not records:
-            return results
-
-        chunk_size = 900
-        total_recs = len(records)
-        backfill_recs: List[FileRecord] = []
-        tracker = _CacheProgressTracker(progress_callback, total_recs, "Checking video cache")
-
-        with self._get_connection() as conn:
-            # Cold-start fast-path: skip hundreds of IN-queries when cache table is empty
-            if not self._table_has_rows(conn, "cache_videos"):
-                tracker.emit_range(
-                    f"Checking video cache ({total_recs:,}/{total_recs:,})...",
-                    0.0, 0.50, total_recs, total_recs,
-                    force=True,
-                )
-                tracker.finish()
-                return results
-
-            # 1. Tier 1 (L1 - In-place Path): Fast direct path lookup
-            for i in range(0, total_recs, chunk_size):
-                if stop_check and stop_check():
-                    return results
-                chunk = records[i:i + chunk_size]
-                placeholders = ",".join("?" for _ in chunk)
-                paths = [str(r.path) for r in chunk]
-                cursor = conn.execute(
-                    f"SELECT path, size, mtime, duration, embedding, volume_id, file_id, prefix_hash FROM cache_videos WHERE path IN ({placeholders})",
-                    paths
-                )
-                record_map = {str(r.path): r for r in chunk}
-                for row in cursor.fetchall():
-                    c_path, c_size, c_mtime, dur, emb_blob, c_vol_id, c_f_id, c_prefix = row
-                    rec = record_map.get(c_path)
-                    if rec and rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
-                        if dur == -1.0 and len(emb_blob) == 0:
-                            results[c_path] = (-1.0, b"")
-                            if c_vol_id == 0 or c_f_id == 0:
-                                backfill_recs.append(rec)
-                        elif expected_bytes is None or len(emb_blob) == expected_bytes:
-                            results[c_path] = (dur, emb_blob)
-                            if c_vol_id == 0 or c_f_id == 0:
-                                backfill_recs.append(rec)
-
-                done = min(i + chunk_size, total_recs)
-                if done == total_recs or i % 2700 == 0:
-                    tracker.emit_range(
-                        f"Checking video cache ({done:,}/{total_recs:,})...",
-                        0.0, 0.50, done, total_recs,
-                        force=(done == total_recs),
-                    )
-
-            if backfill_recs:
-                self._backfill_l1_file_ids(conn, "cache_videos", backfill_recs, stop_check=stop_check, tracker=tracker)
-
-            # 2. Tier 2 (L2 - NTFS File ID Lazy): Resilience for moved folders and files on the same volume
-            uncached = [r for r in records if str(r.path) not in results]
-            l2_candidates = self._find_l2_candidates(conn, "cache_videos", uncached, stop_check=stop_check, tracker=tracker)
-            if l2_candidates and not (stop_check and stop_check()):
-                l2_matches: List[Tuple[str, FileRecord, float, bytes, Optional[str]]] = []
-                active_new_paths: Set[str] = set()
-                total_l2 = len(l2_candidates)
-
-                for i in range(0, total_l2, chunk_size):
-                    if stop_check and stop_check():
-                        return results
-                    chunk = l2_candidates[i:i + chunk_size]
-                    unique_fids = list({r.file_id for r in chunk})
-                    placeholders = ",".join("?" for _ in unique_fids)
-                    l2_map: Dict[Tuple[int, int], List[FileRecord]] = defaultdict(list)
-                    for r in chunk:
-                        l2_map[(r.file_id, r.volume_id)].append(r)
-
-                    cursor = conn.execute(
-                        f"SELECT path, size, mtime, duration, embedding, volume_id, file_id, prefix_hash FROM cache_videos WHERE file_id IN ({placeholders}) AND file_id != 0",
-                        unique_fids
-                    )
-                    for row in cursor.fetchall():
-                        c_path, c_size, c_mtime, dur, emb_blob, c_vol_id, c_f_id, c_prefix = row
-                        is_valid_tombstone = (dur == -1.0 and len(emb_blob) == 0)
-                        if not is_valid_tombstone and expected_bytes is not None and len(emb_blob) != expected_bytes:
-                            continue
-                        for rec in l2_map.get((c_f_id, c_vol_id), ()):
-                            if rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
-                                new_path_str = str(rec.path)
-                                results[new_path_str] = (dur, emb_blob)
-                                active_new_paths.add(new_path_str)
-                                l2_matches.append((c_path, rec, dur, emb_blob, c_prefix))
-
-                    done_l2 = min(i + chunk_size, total_l2)
-                    tracker.emit_range(
-                        f"Checking video cache moved files ({done_l2:,}/{total_l2:,})...",
-                        0.80, 0.88, done_l2, total_l2,
-                        force=(done_l2 == total_l2),
-                    )
-
-                dir_cache: Dict[str, bool] = {}
-                renames: List[Tuple[str, int, float, int, int, str]] = []
-                renamed_sources: Set[str] = set()
-                upserts = []
-                stale_candidates: Set[str] = set()
-                for c_path, rec, dur, emb_blob, c_prefix in l2_matches:
-                    new_path_str = str(rec.path)
-                    if (
-                        c_path != new_path_str
-                        and c_path not in active_new_paths
-                        and c_path not in renamed_sources
-                        and not self._path_exists_cached(c_path, dir_cache)
-                    ):
-                        renamed_sources.add(c_path)
-                        renames.append((new_path_str, rec.size, rec.mtime, rec.volume_id, rec.file_id, c_path))
-                    else:
-                        upserts.append((new_path_str, rec.size, rec.mtime, dur, emb_blob, rec.volume_id, rec.file_id, c_prefix))
-                        if c_path != new_path_str:
-                            stale_candidates.add(c_path)
-
-                self._apply_l2_in_place_renames(conn, "cache_videos", renames)
-                if upserts:
-                    conn.executemany("""
-                        INSERT INTO cache_videos (path, size, mtime, duration, embedding, volume_id, file_id, prefix_hash)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(path) DO UPDATE SET
-                            size=excluded.size, mtime=excluded.mtime, duration=excluded.duration,
-                            embedding=excluded.embedding, volume_id=excluded.volume_id, file_id=excluded.file_id,
-                            prefix_hash=COALESCE(excluded.prefix_hash, cache_videos.prefix_hash);
-                    """, upserts)
-                if stale_candidates:
-                    self._cleanup_dead_paths(conn, "cache_videos", stale_candidates, active_new_paths, dir_cache=dir_cache)
-
-            # 3. Tier 3 (L3 - Parallel Batch Content Sieve): For exFAT, FAT32, or cross-volume copies
-            uncached_l3 = [r for r in records if str(r.path) not in results]
-            if uncached_l3 and not (stop_check and stop_check()) and self._table_has_rows(conn, "cache_videos", "prefix_hash IS NOT NULL"):
-                known_sizes = self._prefilter_known_sizes(
-                    conn, "cache_videos", uncached_l3, "prefix_hash IS NOT NULL",
-                    tracker=tracker,
-                    progress_range=(0.88, 0.91),
-                    progress_label="Checking video cache signatures",
-                    stop_check=stop_check,
-                )
-                if known_sizes and not (stop_check and stop_check()):
-                    sieve_candidates = [r for r in uncached_l3 if r.size in known_sizes]
-                    self._populate_prefix_hashes_parallel(
-                        sieve_candidates,
-                        stop_check=stop_check,
-                        tracker=tracker,
-                        progress_range=(0.91, 0.97),
-                        progress_label="Checking video cache signatures",
-                    )
-                    hashed_candidates = [r for r in sieve_candidates if r.prefix_hash]
-                    l3_matched: List[Tuple[FileRecord, float, bytes]] = []
-                    stale_l3_candidates: Set[str] = set()
-                    active_l3_paths: Set[str] = set()
-                    total_l3 = len(hashed_candidates)
-
-                    for i in range(0, total_l3, chunk_size):
-                        if stop_check and stop_check():
-                            return results
-                        chunk = hashed_candidates[i:i + chunk_size]
-                        unique_hashes = list({r.prefix_hash for r in chunk if r.prefix_hash})
-                        if not unique_hashes:
-                            continue
-                        placeholders = ",".join("?" for _ in unique_hashes)
-                        cursor = conn.execute(
-                            f"SELECT path, size, prefix_hash, mtime, duration, embedding FROM cache_videos WHERE prefix_hash IN ({placeholders}) AND prefix_hash IS NOT NULL",
-                            unique_hashes
-                        )
-                        match_map: Dict[Tuple[int, str], List[Tuple[str, float, float, bytes]]] = defaultdict(list)
-                        for r_path, r_size, r_phash, r_mtime, dur, emb_blob in cursor.fetchall():
-                            is_valid_tombstone = (dur == -1.0 and len(emb_blob) == 0)
-                            if is_valid_tombstone or expected_bytes is None or len(emb_blob) == expected_bytes:
-                                match_map[(r_size, r_phash)].append((r_path, r_mtime, dur, emb_blob))
-
-                        for rec in chunk:
-                            candidates_row = match_map.get((rec.size, rec.prefix_hash))  # type: ignore[arg-type]
-                            if not candidates_row:
-                                continue
-                            is_dav = rec.ext == ".dav" or str(rec.path).lower().endswith(".dav")
-                            matched_entry = None
-                            for r_path, r_mtime, dur, emb_blob in candidates_row:
-                                # Pre-allocated CCTV .dav files require mtime proximity to avoid empty-container collisions
-                                if is_dav and abs(rec.mtime - r_mtime) > 2.0:
-                                    continue
-                                matched_entry = (r_path, dur, emb_blob)
-                                break
-
-                            if matched_entry is not None:
-                                src_path, dur, emb_blob = matched_entry
-                                new_path_str = str(rec.path)
-                                results[new_path_str] = (dur, emb_blob)
-                                active_l3_paths.add(new_path_str)
-                                if src_path != new_path_str:
-                                    stale_l3_candidates.add(src_path)
-                                l3_matched.append((rec, dur, emb_blob))
-
-                        done_l3 = min(i + chunk_size, total_l3)
-                        tracker.emit_range(
-                            f"Checking video cache signatures ({done_l3:,}/{total_l3:,})...",
-                            0.97, 0.99, done_l3, total_l3,
-                            force=(done_l3 == total_l3),
-                        )
-
-                    if l3_matched:
-                        self._populate_file_ids_parallel([r for r, _, _ in l3_matched], stop_check=stop_check)
-                        l3_upserts = [
-                            (str(rec.path), rec.size, rec.mtime, dur, emb_blob, rec.volume_id, rec.file_id, rec.prefix_hash)
-                            for rec, dur, emb_blob in l3_matched
-                        ]
-                        conn.executemany("""
-                            INSERT INTO cache_videos (path, size, mtime, duration, embedding, volume_id, file_id, prefix_hash)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(path) DO UPDATE SET
-                                size=excluded.size, mtime=excluded.mtime, duration=excluded.duration,
-                                embedding=excluded.embedding,
-                                volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_videos.volume_id END,
-                                file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_videos.file_id END,
-                                prefix_hash=excluded.prefix_hash;
-                        """, l3_upserts)
-                        self._cleanup_dead_paths(conn, "cache_videos", stale_l3_candidates, active_l3_paths)
-        tracker.finish()
-        return results
 
     def get_video_cache_l1_and_indexes(
         self,
@@ -2085,7 +1491,7 @@ class CacheManager:
         return len(dead_paths)
 
     def get_stats(self) -> Dict[str, Any]:
-        """Retorna contagem de registros em cache e tamanho do banco em MB."""
+        """Return the cached record counts and the database size in MB."""
         stats = {"exact_count": 0, "images_count": 0, "videos_count": 0, "db_size_mb": 0.0}
         with self._get_connection() as conn:
             stats["exact_count"] = conn.execute("SELECT COUNT(*) FROM cache_exact").fetchone()[0]
@@ -2096,7 +1502,7 @@ class CacheManager:
         return stats
 
     def checkpoint(self):
-        """Executa PRAGMA optimize e checkpoint manual do WAL para manter estatísticas e truncar o log."""
+        """Run PRAGMA optimize and a manual WAL checkpoint to keep statistics fresh and truncate the log."""
         try:
             with self._get_connection() as conn:
                 conn.execute("PRAGMA optimize;")
