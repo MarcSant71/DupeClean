@@ -2,6 +2,11 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.0.3
+- While DupeClean reads images to verify them (first scan after updating to v2.0.2), the status line now shows items/s and MB/s.
+- The Help (Technical Pipeline tab) now describes how many files DupeClean reads at the same time from each type of drive.
+- If you have v2.0.0, v2.0.1 or v2.0.2, update with one click: use the **Update to 2.0.3** button at the top (about 12 MB).
+
 ### What's New in v2.0.2
 - **Faster rescans of photos on network and iSCSI drives.** Checking which similar photos are really the same picture no longer reads the photos again: DupeClean keeps a small copy of each photo in its cache while it analyzes it. A rescan of 894 photos (1.5 GB) now reads about 0.2 GB instead of 1.6 GB, and a first scan reads each photo only once.
 - The first scan after this update still reads the photos found in groups once, to add them to the cache.
