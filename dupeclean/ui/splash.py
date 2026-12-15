@@ -29,7 +29,7 @@ class SplashScreen(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         app_icon = QApplication.windowIcon()
         self.setWindowIcon(app_icon if not app_icon.isNull() else create_app_icon())
-        self.setFixedSize(490, 250)
+        self.setFixedSize(380, 250)  # 340 x 210 card + 20 px shadow margin per side
         self._init_ui()
 
     def _init_ui(self):
