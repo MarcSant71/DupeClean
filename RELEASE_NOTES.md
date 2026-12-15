@@ -2,17 +2,16 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.0.2
+- **Faster rescans of photos on network and iSCSI drives.** Checking which similar photos are really the same picture no longer reads the photos again: DupeClean keeps a small copy of each photo in its cache while it analyzes it. A rescan of 894 photos (1.5 GB) now reads about 0.2 GB instead of 1.6 GB, and a first scan reads each photo only once.
+- The first scan after this update still reads the photos found in groups once, to add them to the cache.
+- **Faster scans of USB and mechanical hard drives.** These drives slow down when asked to read several files at once, so DupeClean now reads them one file at a time (two videos at a time) while still decoding photos on every CPU core. Reading whole files from a USB hard drive measured about 155 MB/s this way instead of about 100 MB/s. Network and iSCSI drives get a moderate number of simultaneous reads; SSDs are unchanged.
+- **Swap disks without restarting.** DupeClean checks the type of each drive again on every scan, so a disk unplugged and replaced by another one under the same letter is read at the right speed.
+- If you have v2.0.0 or v2.0.1, update with one click: use the **Update to 2.0.2** button at the top (about 12 MB).
+
 ### What's New in v2.0.1
 - **Opens faster.** The DupeClean window appears about twice as fast when you open it. The first time after you download a new version, Windows still checks the new program for a few seconds before it starts; DupeClean now shows up right after that check.
 - If you have v2.0.0, update with one click: use the **Update to 2.0.1** button at the top (about 12 MB).
-
-### What's New in v2.0.0
-**DupeClean 2.0 changes how you get it.** Instead of one 1.5 GB download, you can now start with a lite package of about 135 MB: DupeClean then downloads only what your PC needs. The complete package is still available for PCs without internet.
-
-- **A much smaller download.** Besides the complete package, there is now a **lite** package of about 135 MB. On first start it checks your PC and downloads only the AI components it needs, once: about 1.4 GB with an NVIDIA RTX GPU, only about 60 MB without one. Windows extracts it by itself, no 7-Zip needed.
-- **Smaller one-click updates:** about 12 MB instead of 25 MB.
-- **Bought an NVIDIA RTX GPU later?** If you started with the CPU components, DupeClean notices the new GPU when it opens and offers its GPU components.
-- Because of these changes, this update can't be installed with one click: the **Update to 2.0.0** button opens the download page. Copy your `data` folder to the new version to keep your folders and cache.
 
 ---
 

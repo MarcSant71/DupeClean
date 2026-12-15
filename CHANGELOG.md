@@ -2,6 +2,13 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.0.2
+- **Faster rescans of photos on network and iSCSI drives.** Checking which similar photos are really the same picture no longer reads the photos again: DupeClean keeps a small copy of each photo in its cache while it analyzes it. A rescan of 894 photos (1.5 GB) now reads about 0.2 GB instead of 1.6 GB, and a first scan reads each photo only once.
+- The first scan after this update still reads the photos found in groups once, to add them to the cache.
+- **Faster scans of USB and mechanical hard drives.** These drives slow down when asked to read several files at once, so DupeClean now reads them one file at a time (two videos at a time) while still decoding photos on every CPU core. Reading whole files from a USB hard drive measured about 155 MB/s this way instead of about 100 MB/s. Network and iSCSI drives get a moderate number of simultaneous reads; SSDs are unchanged.
+- **Swap disks without restarting.** DupeClean checks the type of each drive again on every scan, so a disk unplugged and replaced by another one under the same letter is read at the right speed.
+- If you have v2.0.0 or v2.0.1, update with one click: use the **Update to 2.0.2** button at the top (about 12 MB).
+
 ### What's New in v2.0.1
 - **Opens faster.** The DupeClean window appears about twice as fast when you open it. The first time after you download a new version, Windows still checks the new program for a few seconds before it starts; DupeClean now shows up right after that check.
 - If you have v2.0.0, update with one click: use the **Update to 2.0.1** button at the top (about 12 MB).
