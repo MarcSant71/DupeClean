@@ -82,6 +82,10 @@ sys.excepthook = excepthook
 
 
 def main():
+    # After an in-app update the new exe is started with --wait-pid: let the old instance exit first
+    from dupeclean.core.updater import wait_for_pid
+    wait_for_pid(sys.argv)
+
     # 0. Enforce the high-performance dedicated GPU (NVIDIA RTX)
     enforce_high_performance_gpu()
 

@@ -47,6 +47,14 @@ if not exist "dist\DupeClean\DupeClean.exe" (
 if not exist "dist\DupeClean\logs" mkdir "dist\DupeClean\logs"
 if not exist "dist\DupeClean\data" mkdir "dist\DupeClean\data"
 
+:: Fingerprint lib\ so the in-app updater knows when an exe-only update is enough
+".venv\Scripts\python.exe" scripts\make_update_assets.py runtime-id
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Could not write lib\runtime_id.txt.
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
 :: 4. Compress portable archive using 7-Zip LZMA2
 echo.
 echo Compressing portable archive using 7-Zip LZMA2 solid mode...
@@ -81,6 +89,14 @@ if defined SEVEN_ZIP (
 
 if not exist "%OUTPUT_7Z%" (
     echo [ERROR] Failed to create portable .7z archive.
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
+:: In-app update assets: exe-only zip + update.json manifest
+".venv\Scripts\python.exe" scripts\make_update_assets.py manifest
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Could not create the update assets.
     if not defined NO_PAUSE pause
     exit /b 1
 )

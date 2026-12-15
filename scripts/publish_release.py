@@ -16,9 +16,23 @@ REPO = "MarcSant71/DupeClean"
 VERSION = f"v{dupeclean.__version__}"
 ARCHIVE_NAME = f"DupeClean-{VERSION}-windows-cuda.7z"
 ARCHIVE_PATH = ROOT_DIR / "dist" / ARCHIVE_NAME
+APP_ZIP_NAME = f"DupeClean-{VERSION}-app.zip"
+MANIFEST_NAME = "update.json"
+# (file, content type): full package plus the in-app update assets (scripts/make_update_assets.py)
+UPLOADS = [
+    (ARCHIVE_PATH, "application/x-7z-compressed"),
+    (ROOT_DIR / "dist" / APP_ZIP_NAME, "application/zip"),
+    (ROOT_DIR / "dist" / MANIFEST_NAME, "application/json"),
+]
 NOTES_PATH = ROOT_DIR / "RELEASE_NOTES.md"
 
 print(f"=== Publishing {VERSION} to GitHub ({REPO}) ===")
+
+# 0. All assets must exist before anything on GitHub is touched
+for path, _ in UPLOADS:
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist! Run scripts/build.bat first.")
+
 
 # 1. Get GitHub token from Git Credential Manager
 res = subprocess.check_output(
@@ -116,9 +130,10 @@ else:
 
 # 5. Check if asset already exists on this release
 existing_assets = rel_data.get('assets', [])
+upload_names = {path.name for path, _ in UPLOADS}
 for a in existing_assets:
-    if a.get('name') == ARCHIVE_NAME:
-        print(f"Deleting existing asset {ARCHIVE_NAME} (ID: {a['id']})...")
+    if a.get('name') in upload_names:
+        print(f"Deleting existing asset {a['name']} (ID: {a['id']})...")
         del_asset_req = urllib.request.Request(
             f"https://api.github.com/repos/{REPO}/releases/assets/{a['id']}",
             headers=headers,
@@ -129,36 +144,32 @@ for a in existing_assets:
 
 # 6. Upload .7z asset via streaming with progress updates
 # Clean up any older .7z archives in dist/
-for old_archive in (ROOT_DIR / "dist").glob("*.7z"):
-    if old_archive.name != ARCHIVE_NAME:
+for old_archive in [*(ROOT_DIR / "dist").glob("*.7z"), *(ROOT_DIR / "dist").glob("*-app.zip")]:
+    if old_archive.name not in upload_names:
         try:
             print(f"Removing old local archive: {old_archive.name}")
             old_archive.unlink()
         except Exception as e:
             print(f"Could not remove {old_archive.name}: {e}")
 
-if not ARCHIVE_PATH.exists():
-    raise FileNotFoundError(f"Archive {ARCHIVE_PATH} does not exist!")
+for path, content_type in UPLOADS:
+    size_mb = path.stat().st_size / (1024 * 1024)
+    upload_url = f"https://uploads.github.com/repos/{REPO}/releases/{rel_id}/assets?name={path.name}"
+    print(f"Uploading asset via high-speed curl: {path.name} ({size_mb:.2f} MB)...")
+    curl_cmd = [
+        "curl.exe",
+        "-L",
+        "-X", "POST",
+        "-H", f"Authorization: Bearer {token}",
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "X-GitHub-Api-Version: 2022-11-28",
+        "-H", f"Content-Type: {content_type}",
+        "--data-binary", f"@{str(path)}",
+        upload_url
+    ]
+    proc = subprocess.run(curl_cmd)
+    if proc.returncode != 0:
+        raise RuntimeError(f"curl upload of {path.name} failed with exit code {proc.returncode}")
+    print(f"\nSUCCESS: Uploaded {path.name} successfully!")
 
-file_size_mb = ARCHIVE_PATH.stat().st_size / (1024 * 1024)
-upload_url = f"https://uploads.github.com/repos/{REPO}/releases/{rel_id}/assets?name={ARCHIVE_NAME}"
-print(f"Uploading asset via high-speed curl: {ARCHIVE_NAME} ({file_size_mb:.2f} MB)...")
-
-curl_cmd = [
-    "curl.exe",
-    "-L",
-    "-X", "POST",
-    "-H", f"Authorization: Bearer {token}",
-    "-H", "Accept: application/vnd.github+json",
-    "-H", "X-GitHub-Api-Version: 2022-11-28",
-    "-H", "Content-Type: application/x-7z-compressed",
-    "--data-binary", f"@{str(ARCHIVE_PATH)}",
-    upload_url
-]
-
-proc = subprocess.run(curl_cmd)
-if proc.returncode != 0:
-    raise RuntimeError(f"curl upload failed with exit code {proc.returncode}")
-
-print(f"\nSUCCESS: Uploaded {ARCHIVE_NAME} successfully!")
 print(f"=== Release {VERSION} published successfully! ===")

@@ -33,6 +33,7 @@ from dupeclean.ui.results_table import ResultsWidget, format_size
 from dupeclean.ui.preview_panel import PreviewPanel
 from dupeclean.ui.progress_bar import SmoothProgressBar
 from dupeclean.ui.help_dialog import HelpDialog
+from dupeclean.ui.update_controller import UpdateController
 from dupeclean.worker import ScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker
 
 
@@ -229,8 +230,16 @@ class MainWindow(QMainWindow):
         self.resize(1280, 820)
         self.setMinimumSize(900, 560)
         self._init_ui()
+        self._updates = UpdateController(
+            self,
+            self.btn_update,
+            set_status=self.lbl_status.setText,
+            set_progress=self._on_operation_progress,
+            set_busy=lambda busy: self._sync_controls_state(busy=busy),
+        )
         self._restore_app_state()
         self._sync_controls_state(busy=False)
+        self._updates.schedule_startup_check()
 
     def _restore_app_state(self):
         """Restore saved folders and previous preferences from database.sqlite."""
@@ -485,6 +494,10 @@ class MainWindow(QMainWindow):
         # Circular "More" (⋯) menu and Help (?) buttons at the far right INSIDE the same action bar card.
         # Rarely used maintenance actions live in the ⋯ menu, away from the everyday controls.
         actions_layout.addStretch()
+        # "Update to X" pill: hidden until a newer release is found (see ui.update_controller)
+        self.btn_update = QPushButton()
+        actions_layout.addWidget(self.btn_update, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions_layout.addSpacing(6)
         self.btn_more = QPushButton("•••")
         self.btn_more.setObjectName("helpButton")
         self.btn_more.setProperty("moreMenu", True)
@@ -494,6 +507,12 @@ class MainWindow(QMainWindow):
         menu_more = QMenu(self)
         self.act_clear_cache = menu_more.addAction("Clear Cache…", self._clear_cache_prompt)
         self.act_clear_cache.setToolTip("Deletes all saved hashes and embeddings; the next scan recomputes everything.")
+        menu_more.addSeparator()
+        self.act_check_updates = menu_more.addAction("Check for Updates", lambda: self._updates.check(manual=True))
+        self.act_check_updates_startup = menu_more.addAction("Check for Updates at Startup")
+        self.act_check_updates_startup.setCheckable(True)
+        self.act_check_updates_startup.setChecked(UpdateController.check_on_startup_enabled())
+        self.act_check_updates_startup.toggled.connect(UpdateController.set_check_on_startup)
         self._menu_more = menu_more
         self.btn_more.clicked.connect(self._show_more_menu)
         actions_layout.addWidget(self.btn_more, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -737,6 +756,8 @@ class MainWindow(QMainWindow):
         self.btn_scan.setEnabled(has_folders and not is_busy)
         self.btn_stop.setEnabled(is_busy)
         self.act_clear_cache.setEnabled(not is_busy)
+        self.act_check_updates.setEnabled(not is_busy)
+        self.btn_update.setEnabled(not is_busy)
         self.sidebar_modes.setEnabled(not is_busy)
         self.slider_sim.setEnabled(not is_busy)
         self.folder_panel.setEnabled(not is_busy)
@@ -1069,6 +1090,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("Stopping file action...")
             self.btn_stop.setEnabled(False)
             self.file_worker.requestInterruption()
+        elif self._updates.is_busy():
+            self.lbl_status.setText("Cancelling update...")
+            self.btn_stop.setEnabled(False)
+            self._updates.cancel()
 
     def _has_running_operation(self) -> bool:
         """True while a scan, file action or cache clear is still running in its worker thread."""
@@ -1106,6 +1131,8 @@ class MainWindow(QMainWindow):
             self.preview_panel._worker.stop()
 
         self._stop_maintenance_worker()
+        if hasattr(self, "_updates"):
+            self._updates.shutdown()
 
         # Persist included and excluded folders in database.sqlite before closing
         try:
