@@ -103,22 +103,39 @@ for r in releases:
             print(f"Could not delete tag {tag}: {e}")
 
 # 2b. Current components release: create it once and upload any missing pack
-def upload_asset(release_id, path, content_type):
+def _delete_asset_named(release_id, name):
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/{release_id}/assets", headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        for a in json.loads(resp.read().decode('utf-8')):
+            if a.get('name') == name:
+                print(f"Removing incomplete asset {name} before retrying...")
+                del_req = urllib.request.Request(
+                    f"https://api.github.com/repos/{REPO}/releases/assets/{a['id']}", headers=headers, method='DELETE')
+                urllib.request.urlopen(del_req, timeout=30).close()
+
+
+def upload_asset(release_id, path, content_type, attempts=3):
+    """Upload with curl; GitHub error responses count as failures (--fail-with-body) and are retried."""
     size_mb = path.stat().st_size / (1024 * 1024)
     upload_url = f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={path.name}"
-    print(f"Uploading asset via high-speed curl: {path.name} ({size_mb:.2f} MB)...")
-    proc = subprocess.run([
-        "curl.exe", "-L", "-X", "POST",
-        "-H", f"Authorization: Bearer {token}",
-        "-H", "Accept: application/vnd.github+json",
-        "-H", "X-GitHub-Api-Version: 2022-11-28",
-        "-H", f"Content-Type: {content_type}",
-        "--data-binary", f"@{str(path)}",
-        upload_url,
-    ])
-    if proc.returncode != 0:
-        raise RuntimeError(f"curl upload of {path.name} failed with exit code {proc.returncode}")
-    print(f"\nSUCCESS: Uploaded {path.name} successfully!")
+    for attempt in range(1, attempts + 1):
+        print(f"Uploading asset via high-speed curl: {path.name} ({size_mb:.2f} MB), attempt {attempt}...", flush=True)
+        proc = subprocess.run([
+            "curl.exe", "-L", "--fail-with-body", "-X", "POST",
+            "-H", f"Authorization: Bearer {token}",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "X-GitHub-Api-Version: 2022-11-28",
+            "-H", f"Content-Type: {content_type}",
+            "--data-binary", f"@{str(path)}",
+            upload_url,
+        ])
+        if proc.returncode == 0:
+            print(f"\nSUCCESS: Uploaded {path.name} successfully!", flush=True)
+            return
+        print(f"\nUpload of {path.name} failed (curl exit {proc.returncode}).", flush=True)
+        _delete_asset_named(release_id, path.name)
+        time.sleep(10 * attempt)
+    raise RuntimeError(f"Upload of {path.name} failed after {attempts} attempts")
 
 
 comp_rel = next((r for r in releases if r.get('tag_name') == COMPONENTS_TAG), None)
