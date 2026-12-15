@@ -39,6 +39,25 @@ class ComponentsInstallWorker(QThread):
             self.finished_install.emit(str(e) or type(e).__name__, True)
 
 
+# One bar for the whole first start: download 0-60%, unpacking 60-90% (about equal times on a fast
+# connection; download takes longer on slower ones), then "Warming up..." 90-100%.
+DOWNLOAD_END = 60
+WARMUP_START = 90
+
+
+def install_progress(flavor: str, phase: str, done: int, total: int) -> tuple:
+    """(bar value, status text) for a download/install progress report. The number in the text is the
+    bar's own value, so they always agree. Short, fixed-shape text: the splash status is one centered
+    line in a narrow window ("MB / GB" figures clipped and shifted)."""
+    frac = min(1.0, max(0.0, done / total)) if total > 0 else 0.0
+    if phase == "download":
+        pct = int(frac * DOWNLOAD_END)
+    else:
+        pct = DOWNLOAD_END + int(frac * (WARMUP_START - DOWNLOAD_END))
+    kind = "GPU" if flavor == "cuda" else "CPU"
+    return pct, f"Installing {kind} components... {pct}%"
+
+
 class ComponentsSetup:
     """Drives the first-run flow; calls on_ready() when lib/torch is in place, on_abort() otherwise.
     With gpu_upgrade=<GPU name>, offers replacing the CPU pack; every outcome ends in on_ready()."""
@@ -58,8 +77,10 @@ class ComponentsSetup:
         self.entry = catalog.get("packs", {}).get(self.flavor)
 
     def on_ready(self) -> None:
-        """Components in place: hand the splash back to the regular loading animation."""
-        self.splash.resume_animation(5, "Warming up...")
+        """Components in place: hand the splash back to the regular loading animation. After an install
+        the bar is at 90% and keeps going from there (one bar, never restarting); otherwise it starts at 5%."""
+        start = WARMUP_START if getattr(self, "_installed", False) else 5
+        self.splash.resume_animation(start, "Warming up...")
         self._on_ready()
 
     def _message(self, icon, text: str, buttons) -> QMessageBox:
@@ -146,7 +167,7 @@ class ComponentsSetup:
 
     def _run(self) -> None:
         kind = "GPU" if self.flavor == "cuda" else "CPU"
-        self.splash.set_exact_progress(0, f"Downloading {kind} components... 0%")
+        self.splash.set_exact_progress(0, f"Installing {kind} components... 0%")
         self.worker = ComponentsInstallWorker(self.flavor)
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_install.connect(self._on_finished)
@@ -155,16 +176,11 @@ class ComponentsSetup:
     def _on_progress(self, phase: str, done: int, total: int) -> None:
         if total <= 0:
             return
-        frac = min(1.0, done / total)
-        kind = "GPU" if self.flavor == "cuda" else "CPU"
-        # The bar shows exactly the percentage in the text (0-100% per phase). Short, fixed-shape text: the
-        # splash status is one centered line in a narrow window, so "MB / GB" figures clipped and shifted.
-        pct = int(frac * 100)
-        verb = "Downloading" if phase == "download" else "Installing"
-        self.splash.set_exact_progress(pct, f"{verb} {kind} components... {pct}%")
+        self.splash.set_exact_progress(*install_progress(self.flavor, phase, done, total))
 
     def _on_finished(self, error: str, retryable: bool) -> None:
         if not error:
+            self._installed = True
             self.on_ready()
             return
         self.splash.hide()
