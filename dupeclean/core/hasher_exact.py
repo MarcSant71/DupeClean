@@ -18,7 +18,7 @@ from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_s
 from dupeclean.core.cache import CacheManager
 from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.scanner import get_volume_capabilities
-from dupeclean.core.io_scheduler import DeviceScheduler
+from dupeclean.core.io_scheduler import DeviceScheduler, device_read_cap
 
 
 def _open_sequential_unbuffered(path):
@@ -35,13 +35,8 @@ def _open_sequential_unbuffered(path):
 
 
 def _drive_worker_cap(kind: str, stage: str, cpu: int) -> int:
-    """Return optimal per-drive concurrency cap based on physical storage kind."""
-    if kind == "hdd":
-        return 4 if stage == "header" else 2
-    if kind == "ssd":
-        return min(16, max(4, cpu)) if stage == "header" else min(8, max(4, cpu // 2))
-    # iSCSI / SMB network / unknown: hide network RTT without thrashing RAID LUNs
-    return min(12, max(4, cpu // 2)) if stage == "header" else min(6, max(2, cpu // 4))
+    """Per-device concurrency: 8 KB head/tail probes ("header") or whole-file streaming ("deep")."""
+    return device_read_cap(kind, "probe" if stage == "header" else "stream", cpu)
 
 
 _MAX_IO_THREADS = 64  # ceiling across all devices together (I/O-bound threads, GIL released in read/hash)

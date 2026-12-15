@@ -13,7 +13,7 @@ from PySide6.QtCore import QThread, Signal
 
 from dupeclean.core.models import FileRecord, ScanPath, ScanMode, DuplicateGroup, format_size
 from dupeclean.core.error_logger import reset_scan_error_count
-from dupeclean.core.scanner import crawl_directories
+from dupeclean.core.scanner import crawl_directories, reset_drive_caches
 from dupeclean.core.hasher_exact import find_exact_duplicates
 from dupeclean.core.hasher_image import extract_image_embeddings
 from dupeclean.core.hasher_video import extract_video_embeddings
@@ -48,6 +48,8 @@ class ScanWorker(QThread):
     def run(self):
         try:
             reset_scan_error_count()
+            # Disks may have been swapped since the last scan: classify every drive letter afresh
+            reset_drive_caches()
             total_stages = 3 if self.mode == ScanMode.EXACT else 4
             cache = CacheManager()
 
@@ -136,6 +138,7 @@ class ScanWorker(QThread):
                         stop_check=self.isInterruptionRequested,
                         # 100% means "the same picture": keep only pixel-identical files
                         identical_only=self.similarity_threshold >= IDENTICAL_ONLY_THRESHOLD - 1e-9,
+                        cache_manager=cache,
                     )
                     self.progress_stage.emit("Grouping complete.", len(valid_records), len(valid_records), 4, 4)
                 del embeddings

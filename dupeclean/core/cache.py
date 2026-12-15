@@ -340,6 +340,46 @@ def get_default_cache_db_path() -> Path:
         return fallback_db
 
 
+# Image cache upsert. Entries: (path, size, mtime, embedding, volume_id, file_id, prefix_hash[, verify_thumb]).
+# A row resolved from another file's cache entry (moved file or identical copy: no thumbnail of its own)
+# takes the thumbnail of a row with the same content key, so the pixel verification never reads it.
+# On update, an existing thumbnail is kept only while the file is unchanged (same size and mtime).
+_IMAGE_UPSERT_SQL = """
+    INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash, verify_thumb)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, (
+        SELECT t.verify_thumb FROM cache_images t
+        WHERE ?7 IS NOT NULL AND length(?4) > 0 AND t.prefix_hash = ?7 AND t.size = ?2
+              AND t.verify_thumb IS NOT NULL
+        LIMIT 1
+    )))
+    ON CONFLICT(path) DO UPDATE SET
+        size=excluded.size,
+        mtime=excluded.mtime,
+        embedding=excluded.embedding,
+        volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_images.volume_id END,
+        file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_images.file_id END,
+        prefix_hash=COALESCE(excluded.prefix_hash, cache_images.prefix_hash),
+        verify_thumb=CASE
+            WHEN excluded.verify_thumb IS NOT NULL THEN excluded.verify_thumb
+            WHEN excluded.size = cache_images.size AND abs(excluded.mtime - cache_images.mtime) < 0.001
+                THEN cache_images.verify_thumb
+            ELSE NULL
+        END;
+"""
+
+
+def _norm_image_entries(entries: List[Tuple]) -> List[Tuple]:
+    out = []
+    for e in entries:
+        if len(e) >= 8:
+            out.append(tuple(e[:8]))
+        elif len(e) == 7:
+            out.append((*e, None))
+        else:
+            out.append((e[0], e[1], e[2], e[3], 0, 0, None, None))
+    return out
+
+
 class CacheManager:
     """
     High-performance, thread-safe SQLite cache manager, resilient to very large libraries.
@@ -409,20 +449,9 @@ class CacheManager:
             def _norm(entries: List[Tuple]) -> List[Tuple]:
                 return [e[:7] if len(e) >= 7 else (e[0], e[1], e[2], e[3], e[4], 0, 0) for e in entries]
         elif kind == "images":
-            sql = """
-                INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(path) DO UPDATE SET
-                    size=excluded.size,
-                    mtime=excluded.mtime,
-                    embedding=excluded.embedding,
-                    volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_images.volume_id END,
-                    file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_images.file_id END,
-                    prefix_hash=COALESCE(excluded.prefix_hash, cache_images.prefix_hash);
-            """
+            sql = _IMAGE_UPSERT_SQL
             fallback_fn = self.save_image_batch
-            def _norm(entries: List[Tuple]) -> List[Tuple]:
-                return [e[:7] if len(e) >= 7 else (e[0], e[1], e[2], e[3], 0, 0, None) for e in entries]
+            _norm = _norm_image_entries
         elif kind == "videos":
             sql = """
                 INSERT INTO cache_videos (path, size, mtime, duration, embedding, volume_id, file_id, prefix_hash)
@@ -1115,25 +1144,60 @@ class CacheManager:
         """Save a batch of image embeddings to the cache."""
         if not entries:
             return
-        norm_entries = []
-        for e in entries:
-            if len(e) >= 7:
-                norm_entries.append(e[:7])
-            else:
-                norm_entries.append((e[0], e[1], e[2], e[3], 0, 0, None))
-
         with self._get_connection() as conn:
-            conn.executemany("""
-                INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(path) DO UPDATE SET
-                    size=excluded.size,
-                    mtime=excluded.mtime,
-                    embedding=excluded.embedding,
-                    volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_images.volume_id END,
-                    file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_images.file_id END,
-                    prefix_hash=COALESCE(excluded.prefix_hash, cache_images.prefix_hash);
-            """, norm_entries)
+            conn.executemany(_IMAGE_UPSERT_SQL, _norm_image_entries(entries))
+
+    def get_verify_thumbs(self, records: List[FileRecord]) -> Dict[str, bytes]:
+        """
+        Return {path: 64 px verify thumbnail} for records whose cache row is current (same size and mtime).
+        Rows without a thumbnail borrow one from a row with the same content key (size + Head/Tail
+        prefix hash), the key the image cache already trusts to reuse embeddings. Zero file I/O.
+        """
+        out: Dict[str, bytes] = {}
+        borrow: Dict[Tuple[int, str], List[str]] = {}
+        chunk_size = 900
+        with self._get_connection() as conn:
+            for i in range(0, len(records), chunk_size):
+                chunk = records[i:i + chunk_size]
+                rec_map = {str(r.path): r for r in chunk}
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"SELECT path, size, mtime, prefix_hash, verify_thumb FROM cache_images WHERE path IN ({placeholders})",
+                    list(rec_map),
+                )
+                for c_path, c_size, c_mtime, c_prefix, thumb in cur.fetchall():
+                    rec = rec_map.get(c_path)
+                    if rec is None or rec.size != c_size or abs(rec.mtime - c_mtime) >= 0.001:
+                        continue
+                    if thumb:
+                        out[c_path] = thumb
+                    elif c_prefix:
+                        borrow.setdefault((c_size, c_prefix), []).append(c_path)
+            if borrow:
+                fills = []
+                for (size, prefix), paths in borrow.items():
+                    row = conn.execute(
+                        "SELECT verify_thumb FROM cache_images WHERE prefix_hash = ? AND size = ? "
+                        "AND verify_thumb IS NOT NULL LIMIT 1;",
+                        (prefix, size),
+                    ).fetchone()
+                    if row:
+                        for p in paths:
+                            out[p] = row[0]
+                            fills.append((row[0], p))
+                if fills:
+                    conn.executemany("UPDATE cache_images SET verify_thumb = ? WHERE path = ?;", fills)
+        return out
+
+    def save_verify_thumbs(self, entries: List[Tuple[str, int, float, bytes]]) -> None:
+        """Store (path, size, mtime, thumb) on existing cache rows that still describe the same file."""
+        if not entries:
+            return
+        with self._get_connection() as conn:
+            conn.executemany(
+                "UPDATE cache_images SET verify_thumb = ? WHERE path = ? AND size = ? AND abs(mtime - ?) < 0.001;",
+                [(t, p, sz, mt) for p, sz, mt, t in entries],
+            )
 
     # -------------------------------------------------------------------------
     # 3. Cache for VIDEOS Mode (Duration + FP16 Composite Embeddings)

@@ -224,6 +224,20 @@ def get_storage_kind(path: Path) -> str:
 _DRIVE_DEVICE_KEY_CACHE: Dict[str, str] = {}
 
 
+def reset_drive_caches() -> None:
+    """
+    Forget every per-drive-letter answer (file system, storage kind, SSD flag, physical device).
+    Called at the start of each scan: the user may unplug a disk and plug another one under the same
+    letter between scans (a USB HDD replaced by a USB SSD), and re-asking Windows takes milliseconds
+    without reading any file.
+    """
+    with _CACHE_LOCK:
+        _VOLUME_CAPS_CACHE.clear()
+        _DRIVE_STORAGE_KIND_CACHE.clear()
+        _DRIVE_SSD_CACHE.clear()
+        _DRIVE_DEVICE_KEY_CACHE.clear()
+
+
 def _network_server_of(drive: str) -> Optional[str]:
     """Return the lowercase server name behind a mapped network drive letter ('Z:' -> 'nas'), or None."""
     try:

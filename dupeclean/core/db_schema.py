@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 # Expected structural contract for the current executable: {table: (pk_column, {columns})}
 EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
@@ -21,7 +21,7 @@ EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
     ),
     "cache_images": (
         "path",
-        {"path", "size", "mtime", "embedding", "volume_id", "file_id", "prefix_hash"},
+        {"path", "size", "mtime", "embedding", "volume_id", "file_id", "prefix_hash", "verify_thumb"},
     ),
     "cache_videos": (
         "path",
@@ -64,6 +64,7 @@ _ADDITIVE_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
         ("volume_id", "INTEGER DEFAULT 0"),
         ("file_id", "INTEGER DEFAULT 0"),
         ("prefix_hash", "TEXT"),
+        ("verify_thumb", "BLOB"),
     ],
     "cache_videos": [
         ("volume_id", "INTEGER DEFAULT 0"),
@@ -126,7 +127,8 @@ def _create_all_tables(conn: sqlite3.Connection) -> None:
             volume_id INTEGER DEFAULT 0,
             file_id INTEGER DEFAULT 0,
             prefix_hash TEXT,
-            embedding BLOB NOT NULL
+            embedding BLOB NOT NULL,
+            verify_thumb BLOB
         );
 
         CREATE TABLE IF NOT EXISTS cache_videos (
@@ -286,6 +288,15 @@ def _migrate_5_to_6(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM cache_videos;")
 
 
+def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
+    """
+    Add cache_images.verify_thumb (64 px RGB thumbnail kept from the embedding decode) so the pixel
+    verification pass never re-reads image files. Embeddings are preserved: old rows get their
+    thumbnail the first time they are verified.
+    """
+    _add_missing_columns(conn)
+
+
 MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     0: _migrate_0_to_1,
     1: _migrate_1_to_2,
@@ -293,6 +304,7 @@ MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     3: _migrate_3_to_4,
     4: _migrate_4_to_5,
     5: _migrate_5_to_6,
+    6: _migrate_6_to_7,
 }
 
 

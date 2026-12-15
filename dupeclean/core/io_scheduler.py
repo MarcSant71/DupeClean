@@ -28,6 +28,38 @@ T = TypeVar("T")
 # Lower value = faster tier (scheduled first on ties / placed at rotation offset 0)
 STORAGE_PRIORITY = {"ssd": 0, "unknown": 1, "iscsi": 2, "network": 2, "hdd": 3}
 
+# Simultaneous reads per physical device, by workload. Measured with scripts/validation/bench_concurrency.py
+# (Windows cache bypassed):
+# - Mechanical / USB HDD: every extra concurrent reader costs head seeks. Whole files read in sequence
+#   drop from ~155 MB/s (1 reader) to ~100 (2) and ~85 (4); scattered 2.5 MB reads are also best at 1.
+# - iSCSI LUN backed by a HDD RAID: photo-size files and large files gain nothing past 2-4 readers
+#   (a NAS plateaued at 4); more readers only lengthen the queue (~180 ms waits at 12-16).
+# - SSD / NVMe: no seek penalty, high queue depth pays off.
+# iSCSI / network / unknown cannot tell what backs them (HDD RAID or SSD), so they get a middle value.
+_READ_CAPS = {
+    # <= 8 KB head/tail probes: latency-bound, deeper queues help even on spinning media
+    "probe": {"hdd": 4},  # iSCSI / network / unknown: 4-12 by CPU count (see device_read_cap)
+    # one bulk read per file (photo decode input); decoding happens outside the device slot
+    "bulk": {"hdd": 1, "iscsi": 4, "network": 4, "unknown": 4},
+    # whole-file sequential streaming (exact-mode full hash)
+    "stream": {"hdd": 1, "iscsi": 4, "network": 4, "unknown": 4},
+    # video sampling: a few seeks per file inside a decoder process, decode time overlaps the next read
+    "video": {"hdd": 2, "iscsi": 4, "network": 4, "unknown": 4},
+}
+_SSD_CAPS = {"probe": (4, 16, 1), "bulk": (4, 16, 1), "stream": (4, 8, 2), "video": (64, 64, 1)}
+
+
+def device_read_cap(kind: str, workload: str, cpu: Optional[int] = None) -> int:
+    """How many reads to keep in flight on one physical device of `kind` for `workload`."""
+    if kind == "ssd":
+        lo, hi, div = _SSD_CAPS[workload]
+        return min(hi, max(lo, (cpu or os.cpu_count() or 4) // div))
+    if workload == "probe" and kind != "hdd":
+        # hide network round trips with more small reads in flight on machines that can drive them
+        return min(12, max(4, (cpu or os.cpu_count() or 4) // 2))
+    caps = _READ_CAPS[workload]
+    return caps[kind] if kind in caps else caps["unknown"]
+
 
 def _path_str(item) -> str:
     return str(getattr(item, "path", item))
@@ -180,6 +212,39 @@ class DeviceScheduler(Generic[T]):
                     self._remaining -= 1
                     return item, g.key
                 self._cond.wait(timeout=poll_s)
+
+    def try_next(self) -> Optional[Tuple[T, str]]:
+        """Non-blocking next(): None when nothing is left or every device with work is at its cap."""
+        with self._cond:
+            if self._remaining <= 0:
+                return None
+            g = self._pick()
+            if g is None:
+                return None
+            item = self._queues[g.key].popleft()
+            self._inflight[g.key] += 1
+            self._remaining -= 1
+            return item, g.key
+
+    def acquire(self, device_key: str) -> None:
+        """Count an item handed out outside the queues (e.g. a retry) against its device, past the cap."""
+        with self._cond:
+            self._inflight[device_key] = self._inflight.get(device_key, 0) + 1
+
+    @property
+    def remaining(self) -> int:
+        return self._remaining
+
+    def drain(self) -> List[T]:
+        """Remove and return every item not handed out yet (device order, fastest tier first)."""
+        with self._cond:
+            out: List[T] = []
+            for g in self._groups:
+                out.extend(self._queues[g.key])
+                self._queues[g.key].clear()
+            self._remaining = 0
+            self._cond.notify_all()
+            return out
 
     def done(self, device_key: str) -> None:
         with self._cond:

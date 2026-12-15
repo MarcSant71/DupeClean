@@ -39,7 +39,7 @@ from dupeclean.core.cache import (
     compute_prefix_hash_from_stream,
 )
 from dupeclean.core.scanner import get_volume_capabilities
-from dupeclean.core.io_scheduler import interleave_by_device
+from dupeclean.core.io_scheduler import DeviceScheduler, device_read_cap, interleave_by_device
 from dupeclean.core.neural_backbone import (
     compute_hybrid_visual_embeddings,
     get_neural_backbone,
@@ -661,7 +661,13 @@ def extract_video_embeddings(
                 else:
                     num_workers = min(12, max(1, min(cpu_total, max(2, cpu_cnt // 2))))
                 max_in_flight = num_workers * 3
-                idx_cursor = 0
+                # Per-device read cap: a HDD gets 2 decoders at a time instead of every worker seeking on it
+                vid_sched: DeviceScheduler = DeviceScheduler.build(
+                    cpu_paths, lambda k: device_read_cap(k, "video", cpu_cnt), rotate=True
+                )
+                path_device: Dict[str, str] = {
+                    str(item): g.key for g in vid_sched.groups for item in g.items
+                }
                 quarantine_paths: List[str] = []
                 pyav_recycle_per_worker = int(budgets.get("pyav_recycle_per_worker", 200))
                 cpu_recycle_batch = (
@@ -677,33 +683,43 @@ def extract_video_embeddings(
                 retry_paths: deque = deque()  # innocent videos re-queued after a hung pool was killed
 
                 def _has_pending() -> bool:
-                    return bool(retry_paths) or idx_cursor < cpu_total
+                    return bool(retry_paths) or vid_sched.remaining > 0
+
+                def _release(p_done: str) -> None:
+                    vid_sched.done(path_device[p_done])
 
                 def _refill() -> bool:
-                    nonlocal idx_cursor, cpu_submitted_in_cycle
+                    nonlocal cpu_submitted_in_cycle
                     while _has_pending() and len(in_flight) < max_in_flight:
                         if cpu_recycle_batch > 0 and cpu_submitted_in_cycle >= cpu_recycle_batch:
                             break
                         from_retry = bool(retry_paths)
-                        p_next = retry_paths[0] if from_retry else cpu_paths[idx_cursor]
+                        if from_retry:
+                            # re-queued after a hung pool was killed: counted on its device, past the cap
+                            p_next = retry_paths[0]
+                            vid_sched.acquire(path_device[p_next])
+                        else:
+                            got = vid_sched.try_next()
+                            if got is None:
+                                break  # every device with pending videos is at its cap
+                            p_next = got[0]
                         try:
                             fut_c = executor.submit(primary_worker_fn, _build_worker_arg(p_next, primary_worker_fn))
                         except BrokenProcessPool:
+                            _release(p_next)
+                            if not from_retry:
+                                retry_paths.appendleft(p_next)  # keep it pending (callers quarantine it)
                             return False
                         if from_retry:
                             retry_paths.popleft()
-                        else:
-                            idx_cursor += 1
                         cpu_submitted_in_cycle += 1
                         in_flight[fut_c] = p_next
                     return True
 
                 def _drain_pending_to_quarantine() -> None:
-                    nonlocal idx_cursor
                     quarantine_paths.extend(retry_paths)
                     retry_paths.clear()
-                    quarantine_paths.extend(cpu_paths[idx_cursor:])
-                    idx_cursor = cpu_total
+                    quarantine_paths.extend(vid_sched.drain())
 
                 if not _refill():
                     _drain_pending_to_quarantine()
@@ -732,6 +748,7 @@ def extract_video_embeddings(
                     for fut in done_futs:
                         started_at.pop(fut, None)
                         p_src = in_flight.pop(fut)
+                        _release(p_src)
                         try:
                             res = fut.result()
                         except BrokenProcessPool:
@@ -750,6 +767,8 @@ def extract_video_embeddings(
                         # Hung native decoder: kill the whole pool (a stuck worker cannot be cancelled),
                         # tombstone ONLY the timed-out videos and re-queue every innocent in-flight video.
                         hung_paths = [in_flight.pop(f) for f in hung_futs if f in in_flight]
+                        for p_rel in (*hung_paths, *in_flight.values()):
+                            _release(p_rel)
                         retry_paths.extendleft(reversed(list(in_flight.values())))
                         in_flight.clear()
                         started_at.clear()
@@ -772,6 +791,8 @@ def extract_video_embeddings(
                             pool_broken = True
 
                     if pool_broken:
+                        for p_rel in in_flight.values():
+                            _release(p_rel)
                         crashed_batch.extend(in_flight.values())
                         in_flight.clear()
                         started_at.clear()

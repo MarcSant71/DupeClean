@@ -20,13 +20,14 @@ import numpy as np
 
 from dupeclean.core.models import FileRecord, format_size
 from dupeclean.core.error_logger import log_file_error
+from dupeclean.core.pixel_verify import THUMB_DECODE_SIZE, thumb_from_decoded
 from dupeclean.core.hardware import (
     choose_embedding_storage_device,
     get_compute_device,
     get_optimal_gpu_budgets,
 )
 from dupeclean.core.scanner import get_volume_capabilities
-from dupeclean.core.io_scheduler import DeviceScheduler
+from dupeclean.core.io_scheduler import DeviceScheduler, device_read_cap
 from dupeclean.core.cache import (
     CacheManager,
     _get_drive_volume_id,
@@ -65,7 +66,9 @@ LOW_FREQ_SIZE = 16
 CHANNELS = 3
 ALPHA = 1.2  # Calibrated spectral whitening: attenuates static background without amplifying compression noise
 DIM_SIZE = CHANNELS * LOW_FREQ_SIZE * LOW_FREQ_SIZE  # 768 dimensions (1,536 bytes in FP16)
-_SINGLE_READ_IMAGE_THRESHOLD = 4 * 1024 * 1024  # 4 MB cap prevents RAM spikes across concurrent workers
+# Files up to this size are read into RAM in one request, then decoded after the device slot is freed
+# (bounded RAM: at most one such buffer per worker thread, <= 16 x 16 MB). Larger files decode as a stream.
+_SINGLE_READ_IMAGE_THRESHOLD = 16 * 1024 * 1024
 _HEIF_THUMBNAIL_FAST_PATH = True  # Decode embedded HEIC thumbnails (>= target size) instead of full HEVC grids
 
 _EXIF_TRANSPOSE_MAP = {
@@ -297,14 +300,11 @@ def extract_image_embeddings(
 
 
     def _image_device_cap(kind: str) -> int:
-        if kind == "hdd":
-            return 6
-        if kind in ("iscsi", "network"):
-            return min(12, max(6, cpu_cnt // 2))
-        return min(16, max(4, cpu_cnt))
+        return device_read_cap(kind, "bulk", cpu_cnt)
 
     # Per-physical-device pull scheduler: SSD, USB disks and NAS are all read AT THE SAME TIME, each under its
-    # own cap and in directory order. Rotation staggers each device's starting point so mirrored backups read
+    # own cap and in directory order. A slot covers only the READ of a file: decoding runs after the slot is
+    # freed, so a HDD read by one reader at a time still feeds every CPU core with photos to decode. Rotation staggers each device's starting point so mirrored backups read
     # different halves first: every copy met later on the other device resolves via the 8 KB intra-L3 probe.
     io_sched = DeviceScheduler.build(to_process, _image_device_cap, rotate=True)
 
@@ -335,8 +335,11 @@ def extract_image_embeddings(
     # Fallback pure-DCT spectral weight shape (1, 1, 16, 16)
     spectral_weight_rgb = (u16 + v16 + 1.0).pow(ALPHA).unsqueeze(0).unsqueeze(0)
 
-    # Enough threads to fill every device's slots at once (HDD 6 / iSCSI-network 12 / SSD 16), CPU-bounded
-    num_workers = io_sched.suggested_workers(max(4, cpu_cnt))
+    # Enough threads to fill every device's read slots AND keep the CPU decoding while they read
+    num_workers = max(
+        io_sched.suggested_workers(max(4, cpu_cnt)),
+        min(uncached_total, max(4, min(16, cpu_cnt))),
+    )
 
     if use_neural:
         budgets = get_optimal_gpu_budgets()
@@ -366,6 +369,12 @@ def extract_image_embeddings(
                 return
             rec, dev_key = got
             opened_ok = False
+            slot = [dev_key]
+
+            def _release_slot() -> None:
+                if slot:
+                    io_sched.done(slot.pop())
+
             drv = os.path.splitdrive(str(rec.path))[0].upper()
             supports_fid = drive_supports_fid.get(drv, False)
             has_l2 = drive_has_l2.get(drv, False)
@@ -443,6 +452,7 @@ def extract_image_embeddings(
                             raw_bytes = f.read(max(rec.size + 1, 8192))
                             if len(raw_bytes) > rec.size:
                                 raw_bytes += f.read()
+                            _release_slot()  # the file is in RAM: free the device for the next reader
                             if rec.prefix_hash is None:
                                 rec.prefix_hash = compute_prefix_hash_from_bytes(raw_bytes)
                             arr = _decode_image_from_stream(io.BytesIO(raw_bytes), target_size=decode_size)
@@ -452,8 +462,10 @@ def extract_image_embeddings(
                                 f.seek(0)
                             arr = _decode_image_from_stream(f, target_size=decode_size)
                 finally:
-                    io_sched.done(dev_key)
-                item = (rec, arr, False, None, None)
+                    _release_slot()
+                # Keep the pixel-verify thumbnail from this same decode: that pass then never reads the file
+                thumb = thumb_from_decoded(arr) if decode_size == THUMB_DECODE_SIZE else None
+                item = (rec, arr, False, None, None, thumb)
             except Exception as exc:
                 # Log real failure reason to logs/error.log without ever interrupting the batch
                 log_file_error(
@@ -483,6 +495,7 @@ def extract_image_embeddings(
     # Consumer: Feeds the GPU in contiguous blocks, handles inline L2/L3 hits, persists via AsyncCacheWriter
     batch_records: List[FileRecord] = []
     batch_images: List[np.ndarray] = []
+    batch_thumbs: List[Optional[bytes]] = []
     inline_hit_recs: List[FileRecord] = []
     inline_hit_blobs: List[bytes] = []
     inline_upsert_entries: List[Tuple] = []
@@ -518,7 +531,7 @@ def extract_image_embeddings(
                     break
 
                 try:
-                    rec, arr, is_tombstone, inline_blob, stale_src = img_queue.get(timeout=0.05)
+                    rec, arr, is_tombstone, inline_blob, stale_src, *extra = img_queue.get(timeout=0.05)
                     processed_count += 1
                     processed_bytes += rec.size
                     p_str = str(rec.path)
@@ -541,6 +554,7 @@ def extract_image_embeddings(
                     elif arr is not None:
                         batch_records.append(rec)
                         batch_images.append(arr)
+                        batch_thumbs.append(extra[0] if extra else None)
                     elif is_tombstone:
                         tombstone_entries.append((p_str, rec.size, rec.mtime, b"", rec.volume_id, rec.file_id, rec.prefix_hash))
                         if rec.prefix_hash and rec.size in dup_sizes:
@@ -590,7 +604,8 @@ def extract_image_embeddings(
                         for b_idx, b_rec in enumerate(batch_records):
                             emb_bytes = norm_cpu_np[b_idx:b_idx + 1].tobytes()
                             new_entries.append(
-                                (str(b_rec.path), b_rec.size, b_rec.mtime, emb_bytes, b_rec.volume_id, b_rec.file_id, b_rec.prefix_hash)
+                                (str(b_rec.path), b_rec.size, b_rec.mtime, emb_bytes, b_rec.volume_id, b_rec.file_id,
+                                 b_rec.prefix_hash, batch_thumbs[b_idx])
                             )
                             if b_rec.prefix_hash and b_rec.size in dup_sizes:
                                 intra_updates.append(((b_rec.size, b_rec.prefix_hash), emb_bytes))
@@ -603,6 +618,7 @@ def extract_image_embeddings(
 
                         batch_records.clear()
                         batch_images.clear()
+                        batch_thumbs.clear()
 
                     if tombstone_entries and (len(tombstone_entries) >= 512 or processed_count == uncached_total):
                         cache_writer.add_batch(tombstone_entries)
