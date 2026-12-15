@@ -229,7 +229,7 @@ class MainWindow(QMainWindow):
         self._read_meter = ProcessReadMeter()  # real bytes read by the scan (+ video decoder children)
 
         self.setWindowIcon(self._create_app_icon())
-        self.setWindowTitle(f"DupeClean - GPU-Powered Duplicate File Finder - v{__version__}")
+        self.setWindowTitle("DupeClean - GPU-Powered Duplicate File Finder")
         self.resize(1280, 820)
         self.setMinimumSize(900, 560)
         self._init_ui()
@@ -410,6 +410,14 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(self.container_slider)
 
         sidebar_layout.addStretch()
+
+        # Current version: small and muted at the foot of the sidebar (also shown in Help)
+        self.lbl_version = QLabel(f"v{__version__}")
+        self.lbl_version.setObjectName("sidebarVersion")
+        self.lbl_version.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_version.setStyleSheet("color: #71717a; font-size: 11px; background: transparent;")
+        self.lbl_version.setToolTip(f"DupeClean {__version__}")
+        sidebar_layout.addWidget(self.lbl_version)
 
         self.sidebar_widget = sidebar_widget
         main_h_layout.addWidget(self.sidebar_widget)
