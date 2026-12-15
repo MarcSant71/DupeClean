@@ -127,7 +127,25 @@ class SplashScreen(QWidget):
         if message:
             self.lbl_status.setText(message)
 
+    def set_exact_progress(self, value: int, message: Optional[str] = None):
+        """Show a real percentage (component downloads): no smoothing or idle creep, and it may restart at 0."""
+        self._exact = True
+        self._current_float_val = self._target_val = float(value)
+        self.progress.setValue(int(value))
+        if message:
+            self.lbl_status.setText(message)
+
+    def resume_animation(self, value: int, message: Optional[str] = None):
+        """Leave exact mode and continue the regular smooth loading animation from value."""
+        self._exact = False
+        self._current_float_val = self._target_val = float(value)
+        self.progress.setValue(int(value))
+        if message:
+            self.lbl_status.setText(message)
+
     def _step_animation(self):
+        if getattr(self, "_exact", False):
+            return
         if self._current_float_val < self._target_val:
             diff = self._target_val - self._current_float_val
             step = max(0.25, diff * 0.15)

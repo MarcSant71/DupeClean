@@ -46,9 +46,9 @@ class ComponentsSetup:
     def __init__(self, splash, on_ready: Callable[[], None], on_abort: Callable[[], None],
                  gpu_upgrade: Optional[str] = None):
         self.splash = splash
-        self.on_ready = on_ready
+        self._on_ready = on_ready
         self.upgrade = gpu_upgrade is not None
-        self.on_abort = on_ready if self.upgrade else on_abort  # the CPU pack still works
+        self.on_abort = self.on_ready if self.upgrade else on_abort  # the CPU pack still works
         self.worker: Optional[ComponentsInstallWorker] = None
         if self.upgrade:
             self.flavor, self.description = "cuda", gpu_upgrade
@@ -56,6 +56,11 @@ class ComponentsSetup:
             self.flavor, self.description = components.detect_flavor()
         catalog = components.load_catalog() or {}
         self.entry = catalog.get("packs", {}).get(self.flavor)
+
+    def on_ready(self) -> None:
+        """Components in place: hand the splash back to the regular loading animation."""
+        self.splash.resume_animation(5, "Warming up...")
+        self._on_ready()
 
     def _message(self, icon, text: str, buttons) -> QMessageBox:
         box = QMessageBox(icon, _TITLE, "", parent=None)
@@ -141,7 +146,7 @@ class ComponentsSetup:
 
     def _run(self) -> None:
         kind = "GPU" if self.flavor == "cuda" else "CPU"
-        self.splash.set_target_progress(2, f"Downloading {kind} components...")
+        self.splash.set_exact_progress(0, f"Downloading {kind} components... 0%")
         self.worker = ComponentsInstallWorker(self.flavor)
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_install.connect(self._on_finished)
@@ -152,12 +157,11 @@ class ComponentsSetup:
             return
         frac = min(1.0, done / total)
         kind = "GPU" if self.flavor == "cuda" else "CPU"
-        if phase == "download":
-            # Short and fixed-shape: the splash status is one centered line in a narrow window,
-            # so changing "MB / GB" figures made it clip and shift sideways.
-            self.splash.set_target_progress(2 + int(frac * 18), f"Downloading {kind} components... {int(frac * 100)}%")
-        else:
-            self.splash.set_target_progress(20 + int(frac * 4), f"Installing {kind} components... {int(frac * 100)}%")
+        # The bar shows exactly the percentage in the text (0-100% per phase). Short, fixed-shape text: the
+        # splash status is one centered line in a narrow window, so "MB / GB" figures clipped and shifted.
+        pct = int(frac * 100)
+        verb = "Downloading" if phase == "download" else "Installing"
+        self.splash.set_exact_progress(pct, f"{verb} {kind} components... {pct}%")
 
     def _on_finished(self, error: str, retryable: bool) -> None:
         if not error:
