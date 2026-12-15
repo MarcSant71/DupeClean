@@ -2,6 +2,10 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.0.4
+- The version number moved from the window title to the bottom of the left sidebar.
+- If you have v2.0.0 or later, update with one click: use the **Update to 2.0.4** button at the top (about 12 MB).
+
 ### What's New in v2.0.3
 - While DupeClean reads images to verify them (first scan after updating to v2.0.2), the status line now shows items/s and MB/s.
 - The Help (Technical Pipeline tab) now describes how many files DupeClean reads at the same time from each type of drive.
