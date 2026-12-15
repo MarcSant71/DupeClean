@@ -16,7 +16,7 @@ REPO = "MarcSant71/DupeClean"
 VERSION = f"v{dupeclean.__version__}"
 ARCHIVE_NAME = f"DupeClean-{VERSION}-windows-full.7z"
 ARCHIVE_PATH = ROOT_DIR / "dist" / ARCHIVE_NAME
-APP_ZIP_NAME = f"DupeClean-{VERSION}-app.zip"
+APP_ZIP_NAME = f"DupeClean-{VERSION}-update-only.zip"
 MANIFEST_NAME = "update.json"
 # (file, content type): full package plus the in-app update assets (scripts/make_update_assets.py)
 UPLOADS = [
@@ -219,7 +219,7 @@ for a in existing_assets:
 
 # 6. Upload .7z asset via streaming with progress updates
 # Clean up any older .7z archives in dist/
-for old_archive in [*(ROOT_DIR / "dist").glob("*.7z"), *(ROOT_DIR / "dist").glob("*-app.zip"), *(ROOT_DIR / "dist").glob("*-lite.zip")]:
+for old_archive in [*(ROOT_DIR / "dist").glob("*.7z"), *(ROOT_DIR / "dist").glob("*-app.zip"), *(ROOT_DIR / "dist").glob("*-update-only.zip"), *(ROOT_DIR / "dist").glob("*-lite.zip")]:
     if old_archive.name not in upload_names:
         try:
             print(f"Removing old local archive: {old_archive.name}")

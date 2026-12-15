@@ -1,7 +1,7 @@
 """
 In-app updates from GitHub Releases.
 
-Each release publishes, next to the packages, a small `update.json` manifest and an `...-app.zip`
+Each release publishes, next to the packages, a small `update.json` manifest and an `...-update-only.zip`
 holding only `DupeClean.exe`. The exe carries all of DupeClean's code. `lib/` has two parts:
 - the base (Python, Qt, codecs, model), identified by the runtime id in `lib/runtime_id.txt`;
 - `lib/torch`, the PyTorch components pack (CUDA or CPU), identified by `lib/torch/pack.json`.

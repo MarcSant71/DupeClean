@@ -4,7 +4,7 @@ Build the packages and update assets (see dupeclean/core/updater.py and dupeclea
   python scripts/make_update_assets.py runtime-id   # after PyInstaller: lib/runtime_id.txt + lib/torch/pack.json
   python scripts/make_update_assets.py packs        # components packs (CUDA + CPU) + lib/components.json
   python scripts/make_update_assets.py lite         # after the .7z: dist/DupeClean-vX-windows-lite.zip (no lib/torch)
-  python scripts/make_update_assets.py manifest     # dist/DupeClean-vX-app.zip + dist/update.json
+  python scripts/make_update_assets.py manifest     # dist/DupeClean-vX-update-only.zip + dist/update.json
 
 Components packs are zip files (LZMA, readable by Python's zipfile) named after their id, kept in
 dist/components and on a permanent GitHub release `components-<id>`: they are rebuilt and uploaded
@@ -36,7 +36,7 @@ LIB_DIR = APP_DIR / "lib"
 TORCH_DIR = LIB_DIR / components.TORCH_DIR
 PACKS_DIR = DIST / "components"
 CACHE_DIR = DIST / "_build_cache"
-APP_ZIP = DIST / f"DupeClean-v{VERSION}-app.zip"
+APP_ZIP = DIST / f"DupeClean-v{VERSION}-update-only.zip"  # DupeClean.exe alone, for the in-app updater
 FULL_7Z = DIST / f"DupeClean-v{VERSION}-windows-full.7z"
 LITE_ZIP = DIST / f"DupeClean-v{VERSION}-windows-lite.zip"
 MANIFEST = DIST / updater.MANIFEST_NAME

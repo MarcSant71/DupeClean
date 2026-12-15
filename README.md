@@ -184,7 +184,7 @@ For 99% of users, **no installation, no Python, and no command line setup is req
    * **`DupeClean-v2.0.0-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
-The other files on the release page (`…-app.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
+The other files on the release page (`…-update-only.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
 
 > [!NOTE]
 > **Persistent Cache (`Clear Cache`):** DupeClean stores computed file hashes and visual embeddings in `data/database.sqlite` so repeated scans run much faster. The cache cleans itself, so you normally never need to clear it: entries of files deleted or moved through DupeClean are dropped immediately, and after each completed scan the entries of files or whole scanned folders that no longer exist are removed and the database file is compacted once enough space was freed (folders on a disconnected USB drive or offline NAS are kept). For troubleshooting, to forget a drive you will never reconnect, or to force a full recomputation, use **⋯ → Clear Cache…** at the right end of the top action bar; it shows how many signatures will be lost and asks for confirmation. Saved folder lists and preferences are always preserved. *(Note: the next scan after clearing recomputes every file, which can take hours on large libraries.)*
