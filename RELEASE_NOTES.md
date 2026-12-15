@@ -1,5 +1,10 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.10
+- **Smaller download.** The package is about 190 MB smaller (1.6 GB instead of 1.8 GB) and takes about 470 MB less disk space once extracted. Parts of the NVIDIA libraries that DupeClean never uses were left out; results are exactly the same.
+- **Update options come first in the ⋯ menu.** **Clear Cache** is now the last item.
+- Because the bundled libraries changed, this update can't be installed with one click: the **Update to 1.9.10** button opens the download page. Copy your `data` folder to the new version to keep your folders and cache. Later updates are one click again.
+
 ### What's New in v1.9.9
 - **The Help window explains updates.** In **Shortcuts & Tips** a new section describes the **Update to X** button, what is downloaded and what is kept.
 - If you have v1.9.8, this is the first version you can get with one click: use the **Update to 1.9.9** button at the top.

@@ -50,6 +50,17 @@ a = Analysis(
     noarchive=False,
 )
 
+# CUDA libraries DupeClean never calls. torch_cuda.dll does not import them and PyTorch on Windows only
+# preloads the DLLs present in torch/lib, so leaving them out is safe. Measured: identical image groups
+# and bit-identical image/video embeddings with and without them (RTX GPU). Saves ~475 MB unpacked.
+UNUSED_TORCH_DLLS = {
+    'curand64_10.dll',       # random numbers on the GPU (PyTorch uses its own generator)
+    'cusolvermg64_11.dll',   # multi-GPU linear algebra solvers
+    'cufftw64_11.dll',       # FFTW-compatible FFT wrapper
+    'cudnn_adv64_9.dll',     # cuDNN RNN / legacy multi-head attention (DINOv2 uses PyTorch SDPA)
+}
+a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() not in UNUSED_TORCH_DLLS]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
