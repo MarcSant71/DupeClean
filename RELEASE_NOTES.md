@@ -1,5 +1,10 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.7
+- **100% now means the same picture.** With the similarity slider at 100%, photos taken one after another (for example a burst of shots of the same pose) were listed as duplicates, even though they are slightly different. Now 100% only lists copies of exactly the same picture.
+- These look-alike shots still appear at lower settings, such as 99%, with their real percentage.
+- Your cache is kept: nothing needs to be scanned again.
+
 ### What's New in v1.9.6
 - **Identical photos now show 100%.** The same photo saved in two formats (for example one copy as JPG and another as PNG) used to show as about 99.8% similar. DupeClean now checks these photos pixel by pixel, so copies that really are the same picture show as **100%**, even when their format, size or quality differs.
 - **The 100% setting finds them.** With the similarity slider at 100%, these identical copies are now listed. Before, the scan found nothing.
