@@ -2,7 +2,7 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 ### What's New in v1.9.8
 - **DupeClean now tells you when a new version is out.** When you open it, it checks for updates in the background. If there is one, an **Update to X** button appears at the top, next to the ⋯ menu. Nothing pops up by itself.
-- **Updating takes one click.** Most updates download only about 10 MB: DupeClean replaces itself and restarts, keeping your folders and cache. When an update needs the full package, the button opens the download page instead.
+- **Updating takes one click.** Most updates download only about 25 MB instead of the full 1.7 GB package: DupeClean replaces itself and restarts, keeping your folders and cache. When an update needs the full package, the button opens the download page instead.
 - In the ⋯ menu you can **Check for Updates** at any time, or turn off the check at startup.
 - This version must be downloaded manually one last time. From now on, updates come from inside the app.
 
