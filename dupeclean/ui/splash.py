@@ -55,9 +55,10 @@ class SplashScreen(QWidget):
         container.setGraphicsEffect(shadow)
 
         layout = QVBoxLayout(container)
-        # Margins calculated for exact symmetry (35px top to title, 35px bar to bottom)
-        layout.setContentsMargins(34, 14, 34, 28)
-        layout.setSpacing(6)
+        # Measured on the rendered splash: equal space above the title and below the bar, and
+        # even gaps between title, subtitle, status and bar (scratch check: render + pixel rows).
+        layout.setContentsMargins(34, 11, 34, 26)
+        layout.setSpacing(5)
 
         # 1. Centered Title (Scaled 50%: 36px font, 56px height, transparent background)
         lbl_title = QLabel("DupeClean")
@@ -75,10 +76,11 @@ class SplashScreen(QWidget):
 
         # 3. Status de Carregamento Centralizado (Escalado em 50%: 18px font, altura 28px)
         self.lbl_status = QLabel("Warming up...")
-        self.lbl_status.setStyleSheet("color: #e4e4e7; font-size: 18px; background: transparent;")
+        self.lbl_status.setStyleSheet("color: #e4e4e7; font-size: 16px; background: transparent;")
         self.lbl_status.setFixedHeight(28)
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_status)
+        layout.addSpacing(9)  # keeps the bar from sitting right under the status text
 
         # 4. Barra de Carregamento Ativa (Escalada em 50%: altura 9px)
         self.progress = QProgressBar()
