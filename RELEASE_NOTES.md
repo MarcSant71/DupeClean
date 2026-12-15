@@ -1,5 +1,9 @@
 Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleration and universal CPU fallback.
 
+### What's New in v1.9.9
+- **The Help window explains updates.** In **Shortcuts & Tips** a new section describes the **Update to X** button, what is downloaded and what is kept.
+- If you have v1.9.8, this is the first version you can get with one click: use the **Update to 1.9.9** button at the top.
+
 ### What's New in v1.9.8
 - **DupeClean now tells you when a new version is out.** When you open it, it checks for updates in the background. If there is one, an **Update to X** button appears at the top, next to the ⋯ menu. Nothing pops up by itself.
 - **Updating takes one click.** Most updates download only about 25 MB instead of the full 1.7 GB package: DupeClean replaces itself and restarts, keeping your folders and cache. When an update needs the full package, the button opens the download page instead.

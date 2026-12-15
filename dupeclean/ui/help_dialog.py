@@ -767,6 +767,25 @@ class HelpDialog(QDialog):
         </div>
 
         <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">Updates (<code>Update to&hellip;</code>)</h3>
+            <p>
+                A few seconds after it opens, DupeClean checks GitHub for a newer release in the background. When one
+                exists, an <b>Update to X</b> button appears at the right end of the top action bar; nothing pops up
+                by itself, and nothing happens when you are offline.
+            </p>
+            <p>
+                Clicking it shows what's new and the download size. Most updates replace only <code>DupeClean.exe</code>
+                (about 25 MB instead of the full package): DupeClean downloads it, verifies its checksum, swaps it in and
+                restarts. Your folder lists, preferences and cache in <code>data/</code> are kept. When a release also
+                changes the bundled libraries, or the folder isn't writable, the button opens the download page instead.
+            </p>
+            <p>
+                Use <b>⋯ &rarr; Check for Updates</b> to check at any time, and <b>⋯ &rarr; Check for Updates at Startup</b>
+                to turn the automatic check on or off. While an update downloads, <b>Stop</b> cancels it.
+            </p>
+        </div>
+
+        <div class="card">
             <h3 style="margin-top:0px; color:#38bdf8;">Diagnostic Logs (<code>logs/</code>)</h3>
             <ul>
                 <li>
