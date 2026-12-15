@@ -151,27 +151,31 @@ Yes. The `get_optimal_gpu_budgets()` engine inspects VRAM capacity and free head
 
 ## 📦 Package Size & Architecture Transparency
 
-Users often ask: **"Traditional tools like Czkawka are only ~15 MB - why is DupeClean's portable download ~1.6 GB (extracting to ~4 GB)?"**
+Users often ask: **"Traditional tools like Czkawka are only ~15 MB - why does DupeClean need more?"**
 
 Traditional deduplicators are lightweight single-binary executables because they run basic CPU-only pixel arithmetic using standard OS routines.
 
-**DupeClean is a full-stack, GPU-powered AI vision workstation.** To deliver maximum throughput with **zero setup hassle**, the standalone package embeds everything out of the box:
+**DupeClean is a full-stack, GPU-powered AI vision workstation.** To deliver maximum throughput with **zero setup hassle**, it ships everything it needs:
 
-1. **Complete NVIDIA CUDA 12 Runtimes (~3.5 GB uncompressed):**  
-   Bundles compiled C++ hardware libraries (`torch_cuda.dll`, `cublas`, `cudnn`, `cusolver`, `cufft`) with pre-compiled kernel microcode engineered for NVIDIA RTX Ampere, Ada Lovelace, and Blackwell Tensor Cores.
-2. **GPU Vision Engine (PyTorch CUDA + offline DINOv2 model):**  
-   High-performance tensor pipelines that compute hybrid DINOv2-ViT-S/14 + YCbCr DCT signatures directly in GPU VRAM, with the 42 MB FP16 model bundled for fully offline use.
+1. **AI Components (PyTorch):**  
+   On an NVIDIA RTX PC, the CUDA build of PyTorch with its NVIDIA libraries (`torch_cuda.dll`, `cublas`, `cudnn`, `cusolver`, `cufft`), with pre-compiled kernel microcode for RTX Ampere, Ada Lovelace, and Blackwell Tensor Cores. Without an RTX GPU, the much smaller CPU build. CUDA libraries DupeClean never calls (GPU random numbers, multi-GPU solvers, cuDNN RNN) are left out.
+2. **GPU Vision Engine (offline DINOv2 model):**  
+   Tensor pipelines that compute hybrid DINOv2-ViT-S/14 + YCbCr DCT signatures directly in GPU VRAM (or on the CPU), with the 42 MB FP16 model bundled for fully offline use.
 3. **High-Performance Video Pipeline:**  
    Built-in PyAV and FFmpeg 8 libraries with NVIDIA NVDEC hardware decoding for timestamp-accurate multi-point sampling across video timelines.
 4. **Self-Contained Python & PySide6 Environment:**  
    You do **not** need Python installed, no pip packages, no MSVC runtimes, and no 3+ GB NVIDIA CUDA Toolkit. Everything runs out of the box.
 
-> [!NOTE]
-> Thanks to **7-Zip LZMA2 Solid compression**, repeated patterns across all CUDA binaries compress down to **~1.6 GB**. CUDA libraries DupeClean never calls (GPU random numbers, multi-GPU solvers, cuDNN RNN) are left out. Once extracted, DupeClean runs 100% locally with zero internet access, complete data privacy, and raw GPU performance.
+To keep the download small, the AI components come separately and only the ones your PC can use are downloaded:
 
-> [!TIP]
-> **Prefer a lightweight download? Run from source!**  
-> If you already have Python and PyTorch installed (e.g., for ComfyUI, Stable Diffusion, or development), you don't need to download the 1.6 GB standalone bundle. Simply clone the repository (`git clone`) and run locally - the repository is only **~45 MB** (almost all of it the offline DINOv2 model)! See [Running from Source](#-running-from-source-developers--advanced-users) below.
+| Package | Download | Space on disk |
+|---|---|---|
+| **Lite** + GPU components (NVIDIA RTX PC) | ~135 MB + ~1.4 GB, once on first start | ~3.9 GB |
+| **Lite** + CPU components (no RTX GPU) | ~135 MB + ~60 MB, once on first start | ~0.6 GB |
+| **Full** (GPU components included, works offline) | ~1.5 GB | ~3.9 GB |
+
+> [!NOTE]
+> Scans run 100% locally: your files and their signatures never leave your PC. DupeClean uses the internet only to download its AI components on first start (lite package) and to check for updates, which you can turn off.
 
 ---
 
@@ -180,7 +184,7 @@ Traditional deduplicators are lightweight single-binary executables because they
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
 1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
-   * **`DupeClean-v2.0.1-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once: about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder.
+   * **`DupeClean-v2.0.1-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
    * **`DupeClean-v2.0.1-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
@@ -199,6 +203,8 @@ The other files on the release page (`…-update-only.zip`, `update.json`) are u
 
 * **Operating System:** Windows 10 or Windows 11 (64-bit).
 * **Processor (CPU):** Any 64-bit x86_64 multi-core CPU (universal CPU fallback supports all 3 modes out of the box).
+* **Disk Space:** about 4 GB with the GPU components, about 0.6 GB without them (see [Package Size](#-package-size--architecture-transparency)).
+* **Internet:** only once, for the lite package to download its AI components on first start (the full package works offline), plus the optional update check.
 * **GPU (Recommended for Superior Performance):** Dedicated NVIDIA GeForce RTX (30, 40, or 50 Series) with Compute Capability ≥ 8.6 (4 GB VRAM minimum, 8 GB+ recommended) and NVIDIA Driver **570.xx or newer** (the portable package uses CUDA 12.8; RTX 50 Series cards require 570+). Without a compatible RTX GPU, DupeClean runs in CPU Mode (`NO GPU`).
 
 *(Note: Python and PyTorch are **not** required if you use the pre-built portable package above).*
@@ -209,7 +215,7 @@ The other files on the release page (`…-update-only.zip`, `update.json`) are u
 
 > [!NOTE]
 > **This section is strictly optional!**  
-> If you prefer not to download the ~1.7 GB standalone release and already have Python and CUDA on your system (e.g., for AI/ML development, Stable Diffusion, or ComfyUI), you can run directly from the source code. The repository download is **~45 MB** (mostly the offline DINOv2 model).
+> For normal use, the portable **lite** package above is the smallest download (~135 MB). Running from source is for development, or if you already have Python and PyTorch with CUDA on your system (e.g., for AI/ML development, Stable Diffusion, or ComfyUI). The repository download is **~45 MB** (mostly the offline DINOv2 model).
 
 **Prerequisites:** Windows 10/11 x64, **Python 3.10 or newer** (required by PyAV 17), Git, and — for GPU acceleration — an NVIDIA RTX GPU with a recent driver (see [System Requirements](#-system-requirements)). FFmpeg does **not** need to be installed: PyAV ships its own FFmpeg 8 libraries.
 
