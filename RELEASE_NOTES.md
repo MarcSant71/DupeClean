@@ -2,6 +2,11 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.0.5
+- **Network and iSCSI drives tune themselves.** DupeClean can't tell what's behind a NAS or iSCSI drive (hard disks, an SSD cache, a fast or slow link), so it now measures each one's speed during the scan and reads more files at once when that helps, or fewer when it doesn't. On a NAS with an SSD cache this measured up to 7% faster (one run up to 36%); local hard drives and SSDs keep their measured settings.
+- **Analyzing similarities** shows how many comparisons are done and how many per second, and its progress bar now moves at an even pace (it used to crawl at first and race at the end). Useful on very large libraries, where this step can take minutes.
+- If you have v2.0.0 or later, update with one click: use the **Update to 2.0.5** button at the top (about 12 MB).
+
 ### What's New in v2.0.4
 - The version number moved from the window title to the bottom of the left sidebar.
 - If you have v2.0.0 or later, update with one click: use the **Update to 2.0.4** button at the top (about 12 MB).

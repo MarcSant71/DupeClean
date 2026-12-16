@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.0.4)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.0.5)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.0.4-windows-lite.zip`** (~135 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.0.4-windows-full.7z`** (~1.5 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
+> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.0.5-windows-lite.zip`** (~135 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.0.5-windows-full.7z`** (~1.5 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -75,7 +75,7 @@ Every scan runs through deterministic stages shown on the status line — **4 st
   * **Efficiency:** Eliminates double-open overhead on tiny/medium files while discarding over **90% of non-duplicate large candidates** in less than 1 millisecond per file.
 * **Stage 3/4: Calculating Full Hashes (Parallel Streaming & I/O Scaling):**
   * For remaining larger candidates (`> 256 KB`) passing the 8 KB sieve, reads complete file contents using pre-allocated 2 MB streaming buffers (`buffering=0` with `readinto`) to avoid per-chunk allocations and Python buffering overhead.
-  * Tunes concurrent readers **per physical drive and storage type**, re-detected on every scan: partial hashes use up to `16` readers on SSD/NVMe, `4`–`12` (by CPU count) on iSCSI and network storage and `4` on mechanical/USB HDDs; full hashes use up to `8` on SSD/NVMe, `4` on iSCSI/network and **one** on HDDs, which read whole files fastest one at a time (about 155 MB/s vs. 85 MB/s with four readers on a USB HDD). Several drives are read at the same time, each under its own limit.
+  * Tunes concurrent readers **per physical drive and storage type**, re-detected on every scan: partial hashes use up to `16` readers on SSD/NVMe, `4`–`12` (by CPU count) on iSCSI and network storage and `4` on mechanical/USB HDDs; full hashes use up to `8` on SSD/NVMe, `4` on iSCSI/network (adjusted during the scan, see below) and **one** on HDDs, which read whole files fastest one at a time (about 155 MB/s vs. 85 MB/s with four readers on a USB HDD). Several drives are read at the same time, each under its own limit.
   * **Throughput (`items/s` · `MB/s`):** The stage status line shows both the items-per-second rate and the real read speed in MB/s. `items/s` varies naturally with storage type (NVMe/SSD, HDD, NAS/iSCSI/USB) and file size — small files on SSD can run at thousands of `items/s`, while large photos, videos or archives show lower `items/s` even when the `MB/s` figure shows your drive at its full read speed.
 * **Stage 4/4: Loading Results:** Instantaneous $O(1)$ in-memory hash table clustering. 100% bit-for-bit identical guarantee with zero GPU load.
 
@@ -88,7 +88,7 @@ Every scan runs through deterministic stages shown on the status line — **4 st
 * **Stage 2/5: Checking Cache:**
   * Consults the SQLite WAL cache for pre-computed 1,536-byte (FP16) visual feature vectors — portable across CPU and GPU runs — including files that were moved or renamed.
 * **Stage 3/5: Processing Images (Parallel Decoding & 768-D Embeddings):**
-  * Each drive is read by up to `16` simultaneous readers on SSD/NVMe, `4` on iSCSI/network storage and **one** on mechanical/USB HDDs; decoding runs outside that limit on every CPU core, so a HDD read one file at a time still keeps all cores busy. HEIC photos are decoded from their embedded thumbnail whenever it is large enough (about 24× faster than a full HEIC decode).
+  * Each drive is read by up to `16` simultaneous readers on SSD/NVMe, `4` on iSCSI/network storage (adjusted from `1` to `16` during the scan) and **one** on mechanical/USB HDDs; decoding runs outside that limit on every CPU core, so a HDD read one file at a time still keeps all cores busy. HEIC photos are decoded from their embedded thumbnail whenever it is large enough (about 24× faster than a full HEIC decode).
   * A 64 px thumbnail of each photo is kept in the cache from this same decode, for the pixel check of Stage 4.
   * Computes normalized **768-D hybrid embeddings** (DINOv2-ViT-S/14 neural features + YCbCr 2D DCT structure) on **RTX Tensor Cores (FP16 CUDA)** or **CPU fallback (FP32)**, and streams them back to SQLite.
 * **Stage 4/5: Grouping (Dense N × N Cosine Matrix Multiplication):**
@@ -141,6 +141,7 @@ Worker allocation scales with `os.cpu_count()` and each drive's storage type:
 * **Image Decoding:** up to **16 readers per SSD/NVMe**, 4 per iSCSI/network drive, 1 per HDD; decoding itself uses every CPU core (up to 16 threads).
 * **Video Decoding (`ProcessPoolExecutor`):** **6, 8 or 12** isolated worker processes on RTX GPUs (8 GB / 12–16 GB / 24 GB+ VRAM tiers), or **2 to 12** processes (about half of the logical cores) in CPU mode, so system responsiveness stays intact. At most 2 of them read from the same HDD at once (4 per iSCSI/network drive).
 * **Drive types** are asked from Windows (seek penalty and bus type) at the start of every scan, so a disk swapped under the same letter is handled correctly; external USB disks that do not report their type count as mechanical HDDs.
+* **Self-tuning iSCSI / network drives:** Windows cannot tell what backs a NAS or iSCSI LUN (a HDD RAID that serves one request at a time, or an SSD cache that keeps scaling), so each such drive measures its own throughput during the scan and moves its number of simultaneous reads up or down, keeping a change only when it reads at least 10% faster. Local HDDs and SSDs keep their measured fixed limits.
 
 #### *"Can DupeClean scan photos and videos without an NVIDIA RTX GPU?"*
 Yes! When no compatible RTX GPU (Compute Capability ≥ 8.6) is detected, DupeClean displays a `● NO GPU` badge and automatically switches to **universal CPU Mode (FP32)** using the same hybrid **768-D / 3,840-D embeddings** and dense **N × N** matching engine. SQLite caches are portable between CPU and GPU runs: video signatures are identical, and image signatures differ only by negligible FP16/FP32 rounding — however, **an NVIDIA RTX GPU is strongly recommended for superior performance** on massive photo or video libraries.
@@ -187,8 +188,8 @@ To keep the download small, the AI components come separately and only the ones 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
 1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
-   * **`DupeClean-v2.0.4-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
-   * **`DupeClean-v2.0.4-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
+   * **`DupeClean-v2.0.5-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
+   * **`DupeClean-v2.0.5-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
 The other files on the release page (`…-update-only.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
