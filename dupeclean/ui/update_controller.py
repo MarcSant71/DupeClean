@@ -154,7 +154,7 @@ class UpdateController(QObject):
                 f"{head}<p>Download: {size}. DupeClean restarts by itself. "
                 f"Your folders and cache are kept.</p>{link}"
             )
-            btn_go = box.addButton("Update now", QMessageBox.ButtonRole.AcceptRole)
+            btn_go = box.addButton("Update and Restart", QMessageBox.ButtonRole.AcceptRole)
         else:
             if not updater.is_frozen():
                 reason = "You're running DupeClean from source: update it with git pull."

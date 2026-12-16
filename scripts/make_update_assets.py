@@ -178,15 +178,24 @@ def build_lite() -> None:
 
 # ---- manifest ------------------------------------------------------------------------------
 
+def _short_summary(bullet: str) -> str:
+    """Keep the update prompt short: the bold title (if any) plus the sentence after it, without markdown."""
+    m = re.match(r"\*\*(.+?)\*\*\s*(.*)", bullet)
+    title, rest = (m.group(1).strip(), m.group(2)) if m else ("", bullet)
+    first = re.split(r"(?<=[.!?])\s+", rest.strip(), maxsplit=1)[0]
+    text = f"{title} {first}".strip() if title else first
+    return re.sub(r"[*`]", "", text).strip()
+
+
 def release_summary() -> str:
-    """First bullet of this version's section in RELEASE_NOTES.md, without markdown."""
+    """First bullet of this version's section in RELEASE_NOTES.md, shortened for the update prompt."""
     text = (ROOT_DIR / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     m = re.search(rf"^### What's New in v{re.escape(VERSION)}\s*$(.*?)(?=^### |\Z)", text, re.M | re.S)
     if not m:
         return ""
     for line in m.group(1).splitlines():
         if line.startswith("- "):
-            return re.sub(r"[*`]", "", line[2:]).strip()
+            return _short_summary(line[2:])
     return ""
 
 

@@ -53,10 +53,12 @@ class _HighlightFollowsHover(QObject):
 
 def play_warning_sound() -> None:
     """Play the Windows "Exclamation" sound, the one a standard warning prompt makes."""
+    # Straight user32 call: the winsound module would add winsound.pyd to lib/ and change the runtime id,
+    # which turns every one-click update into a full-package download.
     try:
         if os.name == "nt":
-            import winsound
-            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            import ctypes
+            ctypes.windll.user32.MessageBeep(0x30)  # MB_ICONEXCLAMATION
         else:
             QApplication.beep()
     except Exception:
