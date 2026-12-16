@@ -128,6 +128,9 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
+:: Packages of older versions in dist\ (already on GitHub): only the current version's are kept
+".venv\Scripts\python.exe" scripts\make_update_assets.py prune
+
 echo.
 echo =========================================================
 echo [SUCCESS] Portable package created successfully!

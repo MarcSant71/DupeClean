@@ -5,6 +5,7 @@ Build the packages and update assets (see dupeclean/core/updater.py and dupeclea
   python scripts/make_update_assets.py packs        # components packs (CUDA + CPU) + lib/components.json
   python scripts/make_update_assets.py lite         # after the .7z: dist/DupeClean-vX-windows-lite.zip (no lib/torch)
   python scripts/make_update_assets.py manifest     # dist/DupeClean-vX-update-only.zip + dist/update.json
+  python scripts/make_update_assets.py prune        # delete other versions' packages from dist/ (they stay on GitHub)
 
 Components packs are zip files (LZMA, readable by Python's zipfile) named after their id, kept in
 dist/components and on a permanent GitHub release `components-<id>`: they are rebuilt and uploaded
@@ -218,8 +219,23 @@ def write_manifest() -> None:
     print(f"{MANIFEST.name}: written")
 
 
+def prune_old_packages() -> None:
+    """Delete the packages of other versions from dist/: every release keeps them on GitHub."""
+    current = {APP_ZIP.name, FULL_7Z.name, LITE_ZIP.name}
+    freed = 0
+    for pattern in ("DupeClean-v*-update-only.zip", "DupeClean-v*-windows-full.7z", "DupeClean-v*-windows-lite.zip"):
+        for old in DIST.glob(pattern):
+            if old.name not in current and old.is_file():
+                freed += old.stat().st_size
+                old.unlink()
+                print(f"Removed old package {old.name}")
+    if freed:
+        print(f"Freed {freed / 1048576:,.0f} MB in dist")
+
+
 if __name__ == "__main__":
-    steps = {"runtime-id": write_runtime_id, "packs": build_packs, "lite": build_lite, "manifest": write_manifest}
+    steps = {"runtime-id": write_runtime_id, "packs": build_packs, "lite": build_lite, "manifest": write_manifest,
+             "prune": prune_old_packages}
     step = sys.argv[1] if len(sys.argv) > 1 else ""
     if step not in steps:
         raise SystemExit(__doc__)
