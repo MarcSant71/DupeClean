@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from dupeclean import __version__
 from dupeclean.core.error_logger import get_scan_error_count, reset_scan_error_count
 from dupeclean.core.io_stats import ProcessReadMeter
-from dupeclean.core.models import ScanMode, DuplicateGroup, FileRecord
+from dupeclean.core.models import ScanMode, DuplicateGroup, FileRecord, format_count
 from dupeclean.core.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from dupeclean.core.cache import CacheManager
 from dupeclean.ui.folder_panel import FolderPanel
@@ -110,6 +110,8 @@ class StageRateTracker:
 
     # Progress messages after Stage 3 whose counter is files read from disk, so items/s and MB/s apply
     FILE_PHASES_AFTER_STAGE_3 = ("Reading images to verify",)
+    # In-memory phases whose counter is work done on the GPU/CPU: rate shown in their own unit, no MB/s
+    WORK_PHASES = {"Analyzing similarities": "comparisons/s"}
 
     def __init__(self, window_seconds: float = 4.0, min_elapsed: float = 0.5):
         self.window_seconds = window_seconds
@@ -117,11 +119,13 @@ class StageRateTracker:
         self._stage_key: Optional[Tuple[int, str]] = None
         self._samples: Deque[Tuple[float, int, Optional[int]]] = deque()
         self.last_bytes_rate: Optional[float] = None
+        self.unit: Optional[str] = None  # None = files (items/s); else e.g. "comparisons/s"
 
     def reset(self) -> None:
         self._stage_key = None
         self._samples.clear()
         self.last_bytes_rate = None
+        self.unit = None
 
     @staticmethod
     def _phase_key(msg: str) -> str:
@@ -143,11 +147,16 @@ class StageRateTracker:
         self.last_bytes_rate = None
         # Stage 4 (matrix similarity clustering) tracks block comparisons rather than individual files,
         # except the phases that count files read from disk (e.g. reading images to verify)
-        file_phase = msg.lstrip().startswith(self.FILE_PHASES_AFTER_STAGE_3)
-        if stage_num <= 0 or (stage_num > 3 and not file_phase) or current < 0:
+        text = msg.lstrip()
+        file_phase = text.startswith(self.FILE_PHASES_AFTER_STAGE_3)
+        work_unit = next((u for prefix, u in self.WORK_PHASES.items() if text.startswith(prefix)), None)
+        if work_unit is not None:
+            read_bytes = None  # comparing embeddings reads nothing from disk
+        if stage_num <= 0 or (stage_num > 3 and not file_phase and work_unit is None) or current < 0:
             self.reset()
             return None
 
+        self.unit = work_unit
         t = time.perf_counter() if now is None else float(now)
         key = (stage_num, self._phase_key(msg))
 
@@ -200,7 +209,7 @@ class StageRateTracker:
         """Status-line suffix: ' ~ 10 items/s · 97 MB/s' (either part may be missing during warmup)."""
         parts = []
         if rate is not None:
-            parts.append(self.format_rate(rate))
+            parts.append(f"{format_count(rate)} {self.unit}" if self.unit else self.format_rate(rate))
         if self.last_bytes_rate is not None:
             parts.append(self.format_bytes_rate(self.last_bytes_rate))
         return (" ~ " + " · ".join(parts)) if parts else ""

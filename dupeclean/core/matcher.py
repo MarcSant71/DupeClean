@@ -11,7 +11,7 @@ import time
 import torch
 import numpy as np
 
-from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode
+from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_count
 
 
 def _fast_gpu_greedy_clique(cand_sims: torch.Tensor, thresh: float) -> torch.Tensor:
@@ -653,6 +653,9 @@ def cluster_by_similarity(
         total_sparse_edges = 0
 
         last_progress_time = 0.0
+        # Progress counts compared pairs: the upper-triangular loop gives each row block less work than
+        # the previous one, so counting rows would make the bar crawl first and race at the end
+        total_pairs = n * (n - 1) // 2
 
         for i in range(0, n, row_block):
             if stop_check and stop_check():
@@ -712,7 +715,12 @@ def cluster_by_similarity(
             now = time.time()
             if progress_callback and (now - last_progress_time >= 0.08 or end_i == n):
                 last_progress_time = now
-                progress_callback(f"Analyzing similarities ({end_i:,}/{n:,})...", end_i, n)
+                done_pairs = end_i * (n - 1) - end_i * (end_i - 1) // 2
+                progress_callback(
+                    f"Analyzing similarities ({format_count(done_pairs)}/{format_count(total_pairs)} comparisons)...",
+                    done_pairs,
+                    total_pairs,
+                )
 
         # Degree-0 files have no similar pairs
         unassigned[degrees <= 0] = False

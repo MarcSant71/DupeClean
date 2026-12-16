@@ -18,6 +18,16 @@ def format_size(size_bytes: int) -> str:
     return f"{val:.2f} PB"
 
 
+def format_count(value: float) -> str:
+    """Compact large counts for status lines: 950, 12.5K, 3.40M, 1.25B, 2.00T."""
+    v = float(value)
+    for div, unit in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            q = v / div
+            return f"{q:.2f}{unit}" if q < 10 else (f"{q:.1f}{unit}" if q < 100 else f"{q:.0f}{unit}")
+    return f"{int(round(v)):,}"
+
+
 class ScanMode(Enum):
     EXACT = "exact"      # 100% identical (xxhash)
     IMAGES = "images"    # Similar images (GPU Tensor Hash / Embedding)
