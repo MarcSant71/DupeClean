@@ -254,45 +254,12 @@ class PreviewWorker(QThread):
     def _load_video_frame(self, file_rec: FileRecord) -> Tuple[Optional[QPixmap], Dict[str, Any]]:
         path = file_rec.path
         try:
-            import av
-            is_dav = path.suffix.lower() == ".dav"
-            options = {"probesize": "65536", "analyzeduration": "0"} if is_dav else None
-            container = av.open(str(path), options=options)
-            if not container.streams.video:
-                container.close()
-                return None, {"error": "No video stream found"}
+            # Same frame-accurate seek as the scanner (start_time aware, nearest frame, display rotation):
+            # identical videos in other codecs/containers must show the same picture here.
+            from dupeclean.core._video_worker import decode_preview_frame
 
-            stream = container.streams.video[0]
-            duration = file_rec.duration
-            if duration is None:
-                duration = float(container.duration) / 1000000.0 if container.duration else None
-                if duration is None and stream.duration and stream.time_base:
-                    duration = float(stream.duration * stream.time_base)
-
-            seek_sec = max(0.5, (duration * 0.2)) if (duration and duration > 2.0) else 1.0
-            frame_img = None
-
-            # 1. Try fast seek to a representative moment (only if not .dav)
-            if not is_dav:
-                try:
-                    target_pts = int(seek_sec / stream.time_base) if stream.time_base else int(seek_sec * 1000000)
-                    container.seek(target_pts, any_frame=False, backward=True, stream=stream)
-                    for f in container.decode(video=0):
-                        frame_img = f.to_image()
-                        break
-                except Exception:
-                    frame_img = None
-
-            # 2. Fallback / .dav: decode the first available keyframe via fast demux
-            if frame_img is None:
-                for pkt in container.demux(stream):
-                    if pkt.is_keyframe:
-                        decoded = pkt.decode()
-                        if decoded:
-                            frame_img = decoded[0].to_image()
-                            break
-
-            container.close()
+            frame_img, track_dur = decode_preview_frame(str(path))
+            duration = file_rec.duration or track_dur
 
             if frame_img:
                 orig_w, orig_h = frame_img.size

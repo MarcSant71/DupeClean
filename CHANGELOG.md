@@ -2,6 +2,11 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.1.1
+- **Similar Videos finds copies of the same video in another format.** A video and its copy re-encoded in another codec (for example HEVC and H.264) or saved with a different start time or a slightly longer audio track could compare at only 30-85% and were never grouped at 95% or 98%. DupeClean now compares exactly the same moments of both copies, so these copies score 98-100%.
+- The video preview now shows the same moment for every copy of a video, whatever its format.
+- After updating, the first Similar Videos scan analyzes your videos again (their saved analysis is redone once).
+
 ### What's New in v2.1.0
 - **Delete Empty Folders.** A new tool in the left sidebar finds every empty folder inside your Folders to Scan and, after you confirm, deletes them. Excluded Folders, the folders you added and Windows system folders are never touched.
 - The **Excluded Folders** box now has the same buttons as **Folders to Scan**: **+ Add Folder**, **- Remove Selected** and **Clear All**.

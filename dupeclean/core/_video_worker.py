@@ -164,6 +164,88 @@ def _apply_display_rotation(arr: np.ndarray, frame) -> np.ndarray:
     return np.ascontiguousarray(np.rot90(arr, k)) if k else arr
 
 
+# Escalating step-backs (seconds before the target) used when a seek lands PAST the target. FFmpeg's MP4
+# seek can land on a non-keyframe packet (observed on H.264 MP4s with a 10 s start_time / edit list), or on
+# an open-GOP keyframe whose leading frames the decoder drops: decoding then resumes at the NEXT keyframe,
+# seconds late, so a re-encoded copy sampled a different scene than its original (cosine ~0.5).
+_OVERSHOOT_BACKOFFS_S = (1.0, 3.0, 8.0, 20.0, 45.0)
+
+
+def _frame_tolerance_sec(stream) -> float:
+    """1.5 frame periods (a decoded frame that close after the target IS the nearest frame)."""
+    try:
+        rate = float(stream.average_rate or stream.guessed_rate or 0)
+    except Exception:
+        rate = 0.0
+    return 1.5 / rate if rate > 0 else 0.06
+
+
+def _decode_av_frame_near_timestamp(
+    container,
+    stream,
+    target_sec: float,
+    tb: float,
+    max_decode_frames: int = 600,
+    do_seek: bool = True,
+    start_sec: float = 0.0,
+):
+    """
+    Seek backward to the nearest keyframe before target_sec (or continue forward if already close)
+    and decode forward to the frame closest to target_sec (resilient to sparse AVI GOPs and B-frame delay).
+    If a seek makes decoding resume clearly AFTER target_sec, seek again progressively earlier until it
+    resumes at or before the target, so every copy of a video samples the same frame whatever its codec,
+    container, GOP structure or start_time.
+    Returns (av_frame_or_None, last_decoded_sec).
+    """
+    tolerance = _frame_tolerance_sec(stream)
+    seek_secs: List[Optional[float]] = [target_sec] if do_seek else [None]
+    if do_seek:
+        for back in _OVERSHOOT_BACKOFFS_S:
+            s = max(start_sec, target_sec - back)
+            seek_secs.append(s)
+            if s <= start_sec:
+                break
+
+    best_frame = None
+    best_diff = float("inf")
+    last_sec = -1e9
+    for attempt, seek_sec in enumerate(seek_secs):
+        if seek_sec is not None:
+            container.seek(max(0, int(seek_sec / tb)), any_frame=False, backward=True, stream=stream)
+
+        cand_frame = None
+        cand_diff = float("inf")
+        first_sec: Optional[float] = None
+        # Step-backs decode a longer run up to the target: allow enough frames for the step-back window
+        # (tolerance is 1.5 frame periods, so 2 * window / tolerance ~ 1.33x the frames in the window)
+        frame_cap = max_decode_frames if attempt == 0 else max_decode_frames + int(2.0 * (target_sec - seek_sec) / tolerance)
+        for idx_f, f in enumerate(container.decode(stream)):
+            if f.pts is not None:
+                f_sec = float(f.pts * tb)
+                if first_sec is None:
+                    first_sec = f_sec
+                last_sec = f_sec
+                diff = abs(f_sec - target_sec)
+                if diff < cand_diff:
+                    cand_diff = diff
+                    cand_frame = f
+                if f_sec >= target_sec or idx_f >= frame_cap:
+                    break
+            else:
+                cand_frame = f
+                if idx_f == 0:
+                    break
+
+        if cand_frame is not None and (best_frame is None or cand_diff < best_diff):
+            best_frame, best_diff = cand_frame, cand_diff
+        # A seek near the end can also land past the last decodable frame (nothing decoded): same remedy
+        overshot = (first_sec - target_sec > tolerance) if first_sec is not None else cand_frame is None
+        if not overshot or seek_sec is None:
+            break
+
+    return best_frame, last_sec
+
+
 def _decode_frame_near_timestamp(
     container,
     stream,
@@ -171,37 +253,109 @@ def _decode_frame_near_timestamp(
     tb: float,
     max_decode_frames: int = 600,
     do_seek: bool = True,
+    start_sec: float = 0.0,
 ) -> Tuple[Optional[np.ndarray], float]:
-    """
-    Seek backward to the nearest keyframe before target_sec (or continue forward if already close)
-    and decode forward to the frame closest to target_sec (resilient to sparse AVI GOPs and B-frame delay).
-    Returns (sample_array_or_None, last_decoded_sec).
-    """
-    if do_seek:
-        target_pts = max(0, int(target_sec / tb))
-        container.seek(target_pts, any_frame=False, backward=True, stream=stream)
-
-    best_frame = None
-    best_diff = float("inf")
-    last_sec = -1e9
-    for idx_f, f in enumerate(container.decode(stream)):
-        if f.pts is not None:
-            f_sec = float(f.pts * tb)
-            last_sec = f_sec
-            diff = abs(f_sec - target_sec)
-            if diff < best_diff:
-                best_diff = diff
-                best_frame = f
-            if f_sec >= target_sec or idx_f >= max_decode_frames:
-                break
-        else:
-            best_frame = f
-            if idx_f == 0:
-                break
-
-    if best_frame is None:
+    """Frame closest to target_sec as a square signature sample. Returns (sample_array_or_None, last_decoded_sec)."""
+    frame, last_sec = _decode_av_frame_near_timestamp(
+        container, stream, target_sec, tb, max_decode_frames=max_decode_frames, do_seek=do_seek, start_sec=start_sec
+    )
+    if frame is None:
         return None, last_sec
-    return _frame_to_sample_array(best_frame), last_sec
+    return _frame_to_sample_array(frame), last_sec
+
+
+# The preview shows the frame at this fraction of the video track, found with the scanner's seek code so
+# every copy of a video (any codec/container/start_time) shows the SAME picture in the preview.
+PREVIEW_FRACTION = 0.20
+
+
+def decode_preview_frame(path_str: str, fraction: float = PREVIEW_FRACTION):
+    """
+    Decode the displayed (upright) frame at `fraction` of the video track for the UI preview, using the
+    scanner's frame-accurate seek (start_time aware, overshoot-safe) instead of "first frame after a seek",
+    which showed a different moment for copies with another GOP layout or start offset.
+    Returns (PIL.Image RGB or None, video_duration_sec or None). Runs in-process: keep it single-file.
+    """
+    is_dav = Path(path_str).suffix.lower() == ".dav"
+    options = {"probesize": "65536", "analyzeduration": "0"} if is_dav else None
+    with av.open(path_str, options=options) as container:
+        if not container.streams.video:
+            return None, None
+        stream = container.streams.video[0]
+        dur = _video_duration_sec(container, stream)
+        frame = None
+        if not is_dav:
+            tb = float(stream.time_base) if stream.time_base else (1.0 / 1000000.0)
+            start_sec = _video_start_sec(container, stream, tb)
+            target = start_sec + (dur * fraction if dur > 2.0 else min(1.0, dur / 2.0))
+            try:
+                frame, _ = _decode_av_frame_near_timestamp(container, stream, target, tb, start_sec=start_sec)
+            except Exception:
+                frame = None
+            if frame is None:
+                try:
+                    container.seek(0)
+                except Exception:
+                    pass
+        if frame is None:
+            # .dav / unseekable: first decodable keyframe
+            for pkt in container.demux(stream):
+                if pkt.is_keyframe:
+                    decoded = pkt.decode()
+                    if decoded:
+                        frame = decoded[0]
+                        break
+        if frame is None:
+            return None, dur
+        img = frame.to_image().convert("RGB")
+        k = int(round(float(getattr(frame, "rotation", 0) or 0) / 90.0)) % 4
+        if k:
+            img = img.transpose(
+                {1: Image.Transpose.ROTATE_90, 2: Image.Transpose.ROTATE_180, 3: Image.Transpose.ROTATE_270}[k]
+            )
+        return img, dur
+
+
+def _video_duration_sec(container, stream) -> float:
+    """
+    Duration of the VIDEO track, used to place the 10/30/50/70/90 % samples. The container duration is
+    the longest track, so an audio tail a few frames longer in one copy (common after re-muxing) shifted
+    every sample point and could put one onto the other side of a scene cut. The container value is the
+    fallback when the stream does not declare a plausible duration of its own (AVI, raw streams...).
+    """
+    cont = float(container.duration) / 1000000.0 if container.duration else 0.0
+    vid = 0.0
+    try:
+        if stream.duration and stream.time_base:
+            vid = float(stream.duration * stream.time_base)
+    except Exception:
+        vid = 0.0
+    if vid > 0 and (cont <= 0 or 0.5 * cont <= vid <= cont + 1.0):
+        return vid
+    return cont if cont > 0 else 10.0
+
+
+def _video_start_sec(container, stream, tb: float) -> float:
+    """
+    Timestamp of the first DISPLAYED frame. stream.start_time can be earlier than that: an AVI written by
+    a B-frame encoder stamps its first frame 1 frame late (no edit list to compensate) while declaring
+    start 0, so exact-time samples landed one frame off a copy in MP4. The lowest pts among the first
+    packets (decode order; non-discarded) is read from the file head the open already buffered.
+    """
+    start = float(stream.start_time * tb) if stream.start_time is not None else 0.0
+    try:
+        first_pts = None
+        for idx_p, pkt in enumerate(container.demux(stream)):
+            if pkt.pts is not None and pkt.size > 0 and not getattr(pkt, "is_discard", False):
+                first_pts = pkt.pts if first_pts is None else min(first_pts, pkt.pts)
+            if idx_p >= 15:
+                break
+        container.seek(0)  # rewind the demuxer: callers seek/decode from the start
+        if first_pts is not None:
+            start = max(start, float(first_pts * tb))
+    except Exception:
+        pass
+    return start
 
 
 def _collect_video_metadata(path_str: str) -> Tuple[int, int, Optional[str]]:
@@ -267,13 +421,10 @@ def _worker_decode_path(
             return path_str, -1.0, None, vol_id, f_id, p_hash, None
 
         stream = container.streams.video[0]
-        dur = float(container.duration) / 1000000.0 if container.duration else None
-        if (dur is None or dur <= 0) and stream.duration and stream.time_base:
-            dur = float(stream.duration * stream.time_base)
-        dur = dur if (dur and dur > 0) else 10.0
+        dur = _video_duration_sec(container, stream)
 
         tb = float(stream.time_base) if stream.time_base else (1.0 / 1000000.0)
-        start_sec = float(stream.start_time * tb) if stream.start_time is not None else 0.0
+        start_sec = _video_start_sec(container, stream, tb)
 
         frames: List[np.ndarray] = []
 
@@ -318,7 +469,7 @@ def _worker_decode_path(
                             # Continue forward without backward re-seek if target is right ahead in the same GOP
                             do_seek = not (0.0 <= (target_sec - last_decoded_sec) <= 2.5)
                             arr_f, last_sec = _decode_frame_near_timestamp(
-                                container, stream, target_sec, tb, do_seek=do_seek
+                                container, stream, target_sec, tb, do_seek=do_seek, start_sec=start_sec
                             )
                             if last_sec > -1e8:
                                 last_decoded_sec = last_sec
@@ -326,7 +477,7 @@ def _worker_decode_path(
                                 # Retry slightly earlier if tail seek hit EOF in a truncated index
                                 fallback_sec = max(start_sec, target_sec - max(2.0, dur * 0.08))
                                 arr_f, last_sec = _decode_frame_near_timestamp(
-                                    container, stream, fallback_sec, tb, do_seek=True
+                                    container, stream, fallback_sec, tb, do_seek=True, start_sec=start_sec
                                 )
                                 if last_sec > -1e8:
                                     last_decoded_sec = last_sec

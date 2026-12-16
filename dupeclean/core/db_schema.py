@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 # Expected structural contract for the current executable: {table: (pk_column, {columns})}
 EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
@@ -297,6 +297,15 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn)
 
 
+def _migrate_7_to_8(conn: sqlite3.Connection) -> None:
+    """
+    Invalidate only cache_videos: samples are now placed on the VIDEO track duration and re-seek earlier
+    when a seek resumes past the target (MP4 start_time offsets / open GOPs), so identical videos in
+    other codecs or containers get the same signature. Old rows were sampled at different moments.
+    """
+    conn.execute("DELETE FROM cache_videos;")
+
+
 MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     0: _migrate_0_to_1,
     1: _migrate_1_to_2,
@@ -305,6 +314,7 @@ MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     4: _migrate_4_to_5,
     5: _migrate_5_to_6,
     6: _migrate_6_to_7,
+    7: _migrate_7_to_8,
 }
 
 
