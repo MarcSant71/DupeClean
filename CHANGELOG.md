@@ -2,6 +2,9 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.0.5
+- **Analyzing similarities** shows how many comparisons are done and how many per second, and its progress bar now moves at an even pace (it used to crawl at first and race at the end). Useful on very large libraries, where this step can take minutes.
+
 ### What's New in v2.0.4
 - The version number moved from the window title to the bottom of the left sidebar.
 - If you have v2.0.0 or later, update with one click: use the **Update to 2.0.4** button at the top (about 12 MB).
