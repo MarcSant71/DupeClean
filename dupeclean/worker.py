@@ -340,3 +340,72 @@ class CacheClearWorker(QThread):
             self.finished_clear.emit(True, "")
         except Exception as e:
             self.finished_clear.emit(False, str(e))
+
+
+class EmptyFolderWorker(QThread):
+    """
+    Find empty folders inside the folders to scan (skipping excluded folders), or remove a list found
+    earlier. Removal uses os.rmdir, which Windows refuses for a folder that is not empty, so a folder
+    that got a file after it was found is kept instead of losing that file.
+    """
+
+    progress = Signal(str, "qint64", "qint64")  # (status_msg, current, total); total 0 while searching
+    found = Signal(list)                 # (empty folder paths, deepest first)
+    removed = Signal(list, list)         # (removed paths, errors)
+
+    def __init__(
+        self,
+        roots: List[Path],
+        excluded_paths: List[Path],
+        to_remove: Optional[List[str]] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.roots = roots
+        self.excluded_paths = excluded_paths
+        self.to_remove = to_remove
+
+    def run(self):
+        if self.to_remove is None:
+            self._find()
+        else:
+            self._remove()
+
+    def _find(self):
+        from dupeclean.core.empty_dirs import find_empty_dirs
+
+        def _cb(checked: int, empty: int):
+            self.progress.emit(f"Looking for empty folders... ({checked:,} folders checked, {empty:,} empty)", 0, 0)
+
+        try:
+            result = find_empty_dirs(
+                self.roots, self.excluded_paths, progress_callback=_cb, stop_check=self.isInterruptionRequested
+            )
+        except Exception:
+            result = []
+        if not self.isInterruptionRequested():
+            self.found.emit(result)
+
+    def _remove(self):
+        removed: List[str] = []
+        errors: List[str] = []
+        total = len(self.to_remove)
+        for idx, path_str in enumerate(self.to_remove, 1):
+            if self.isInterruptionRequested():
+                break
+            target = _win_extended_path(Path(path_str))
+            try:
+                try:
+                    os.rmdir(target)
+                except PermissionError:
+                    # Read-only folders (common on camera cards / copied discs) refuse removal until cleared
+                    os.chmod(target, stat.S_IWRITE)
+                    os.rmdir(target)
+                removed.append(path_str)
+            except FileNotFoundError:
+                removed.append(path_str)
+            except OSError as e:
+                errors.append(f"{path_str}: {e.strerror or e}")
+            if idx % 50 == 0 or idx == total:
+                self.progress.emit(f"Deleting empty folders... ({idx:,}/{total:,})", idx, total)
+        self.removed.emit(removed, errors)

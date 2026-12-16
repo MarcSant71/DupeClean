@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Deque, Dict, Any, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, Slot, QTimer, QSize, QRectF, QPoint, QObject, QEvent
+from PySide6.QtCore import Qt, Slot, QTimer, QSize, QRectF, QPoint
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QListWidget,
@@ -31,8 +31,11 @@ from dupeclean.ui.results_table import ResultsWidget, format_size
 from dupeclean.ui.preview_panel import PreviewPanel
 from dupeclean.ui.progress_bar import SmoothProgressBar
 from dupeclean.ui.help_dialog import HelpDialog
+from dupeclean.ui.confirm_dialog import build_confirm_dialog
 from dupeclean.ui.update_controller import UpdateController
-from dupeclean.worker import ScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker
+from dupeclean.worker import (
+    ScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker, EmptyFolderWorker,
+)
 
 
 class ModeItemDelegate(QStyledItemDelegate):
@@ -57,47 +60,6 @@ class ModeItemDelegate(QStyledItemDelegate):
             pill_y = float(option.rect.top() + (option.rect.height() - pill_height) / 2.0)
             painter.drawRoundedRect(QRectF(pill_x, pill_y, pill_width, pill_height), 1.5, 1.5)
             painter.restore()
-
-
-_CONFIRM_BTN_PLAIN = (
-    "QPushButton { background-color: #3a3a3d; border: 1px solid #3a3a3d; color: #ffffff;"
-    " padding: 7px 12px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
-)
-_CONFIRM_BTN_HIGHLIGHT = (
-    "QPushButton { background-color: #f3f6fa; border: 2px solid #ffffff; color: #0067c0;"
-    " padding: 6px 11px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
-    "QPushButton:pressed { background-color: #e3e9f0; }"
-)
-# Highlight for a destructive choice (e.g. "Yes" on Clear Cache): Windows red instead of white.
-_CONFIRM_BTN_DANGER = (
-    "QPushButton { background-color: #c42b1c; border: 2px solid #e0584a; color: #ffffff;"
-    " padding: 6px 11px; min-width: 76px; border-radius: 4px; font-weight: bold; }"
-    "QPushButton:pressed { background-color: #a32315; }"
-)
-
-
-class _HighlightFollowsHover(QObject):
-    """Windows-prompt style: the button under the mouse is highlighted, the others plain.
-    The default button keeps its highlight only until the mouse first enters one of the buttons;
-    after that, leaving them leaves nothing highlighted."""
-
-    def __init__(self, buttons, parent=None, highlights=None):
-        super().__init__(parent)
-        self._buttons = list(buttons)
-        self._highlights = highlights or {}
-        for btn in self._buttons:
-            btn.installEventFilter(self)
-
-    def eventFilter(self, obj, event):
-        if obj in self._buttons:
-            if event.type() == QEvent.Type.Enter:
-                for btn in self._buttons:
-                    btn.setStyleSheet(
-                        self._highlights.get(btn, _CONFIRM_BTN_HIGHLIGHT) if btn is obj else _CONFIRM_BTN_PLAIN
-                    )
-            elif event.type() == QEvent.Type.Leave:
-                obj.setStyleSheet(_CONFIRM_BTN_PLAIN)
-        return False
 
 
 class StageRateTracker:
@@ -230,6 +192,7 @@ class MainWindow(QMainWindow):
         self.worker: ScanWorker = None
         self.file_worker: Optional[FileActionWorker] = None
         self._maintenance_worker: Optional[CacheMaintenanceWorker] = None
+        self.empty_dir_worker: Optional[EmptyFolderWorker] = None
         self.current_mode = ScanMode.EXACT
         self._was_cancelled: bool = False
         self._is_busy: bool = False
@@ -372,12 +335,23 @@ class MainWindow(QMainWindow):
         item_videos.setToolTip("Finds similar videos using GPU-accelerated decoding and temporal matching.")
         item_videos.setSizeHint(QSize(230, 40))
 
+        # Tools share the same list as the modes, but act on click and never become the selected mode
+        self.item_empty_dirs = QListWidgetItem("🧹 Delete Empty Folders")
+        self.item_empty_dirs.setToolTip(
+            "Finds and deletes empty folders inside the Folders to Scan.\n"
+            "Excluded Folders and the folders you added are never touched."
+        )
+        self.item_empty_dirs.setSizeHint(QSize(230, 40))
+
         self.sidebar_modes.addItem(item_exact)
         self.sidebar_modes.addItem(item_images)
         self.sidebar_modes.addItem(item_videos)
+        self.sidebar_modes.addItem(self.item_empty_dirs)
         self.sidebar_modes.setCurrentRow(0)
         self.sidebar_modes.currentRowChanged.connect(self._on_mode_changed)
-        self.sidebar_modes.setFixedHeight(128)
+        self.sidebar_modes.itemClicked.connect(self._on_tool_clicked)
+        # 40 px per item + 8 px of frame and padding
+        self.sidebar_modes.setFixedHeight(40 * self.sidebar_modes.count() + 8)
 
         sidebar_layout.addWidget(self.sidebar_modes)
 
@@ -730,6 +704,10 @@ class MainWindow(QMainWindow):
             return
 
         new_mode = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(new_mode, ScanMode):
+            # A tool item: keep the current mode highlighted
+            self._select_mode_row(self.current_mode)
+            return
         if new_mode == self.current_mode:
             return
 
@@ -739,6 +717,14 @@ class MainWindow(QMainWindow):
         # Show the sensitivity slider only in the visual modes
         self.container_slider.setVisible(self.current_mode in (ScanMode.IMAGES, ScanMode.VIDEOS))
         # Keeps the grid and status bar 100% intact, with zero response time (0 ms).
+
+    def _select_mode_row(self, mode: ScanMode):
+        for row in range(self.sidebar_modes.count()):
+            if self.sidebar_modes.item(row).data(Qt.ItemDataRole.UserRole) == mode:
+                self.sidebar_modes.blockSignals(True)
+                self.sidebar_modes.setCurrentRow(row)
+                self.sidebar_modes.blockSignals(False)
+                return
 
     @Slot(object)
     def _on_file_selected(self, file_rec: Optional[FileRecord]):
@@ -768,6 +754,7 @@ class MainWindow(QMainWindow):
             or (self.worker and self.worker.isRunning())
             or (getattr(self, "file_worker", None) and self.file_worker.isRunning())
             or (getattr(self, "cache_worker", None) and self.cache_worker.isRunning())
+            or (getattr(self, "empty_dir_worker", None) and self.empty_dir_worker.isRunning())
         )
         has_folders = self.folder_panel.table_included.rowCount() > 0
         has_results = bool(getattr(self.results_widget, "groups", None))
@@ -779,6 +766,10 @@ class MainWindow(QMainWindow):
         self.act_check_updates.setEnabled(not is_busy)
         self.btn_update.setEnabled(not is_busy)
         self.sidebar_modes.setEnabled(not is_busy)
+        # Tools need folders to work on; non-selectable so a click never moves the mode highlight
+        tool_flags = Qt.ItemFlag.ItemIsEnabled if has_folders else Qt.ItemFlag.NoItemFlags
+        if self.item_empty_dirs.flags() != tool_flags:
+            self.item_empty_dirs.setFlags(tool_flags)
         self.slider_sim.setEnabled(not is_busy)
         self.folder_panel.setEnabled(not is_busy)
         self.btn_select_menu.setEnabled(has_results and not is_busy)
@@ -975,31 +966,18 @@ class MainWindow(QMainWindow):
         else:
             details = ""
 
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Clear Cache")
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(
-            "<b>Delete all saved hashes and embeddings?</b>"
-            f"{details}"
-            "<p>The cache is what makes rescans fast: the next scan of each folder will read and "
-            "recompute every file again, which can take hours on large libraries or network drives.</p>"
-            "<p>There's usually no need to do this. DupeClean cleans up deleted and moved files on its own. "
-            "Your folder lists and preferences won't be affected.</p>"
+        box = self._build_confirm_dialog(
+            title="Clear Cache",
+            message=(
+                "<b>Delete all saved hashes and embeddings?</b>"
+                f"{details}"
+                "<p>The cache is what makes rescans fast: the next scan of each folder will read and "
+                "recompute every file again, which can take hours on large libraries or network drives.</p>"
+                "<p>There's usually no need to do this. DupeClean cleans up deleted and moved files on its own. "
+                "Your folder lists and preferences won't be affected.</p>"
+            ),
         )
-        btn_clear = box.addButton("Yes", QMessageBox.ButtonRole.DestructiveRole)
-        btn_cancel = box.addButton("No", QMessageBox.ButtonRole.RejectRole)
-        # Same look as the Windows confirmation prompts: plain dark "Yes", highlighted default "No".
-        # The highlight then follows the mouse: only the hovered button lights up, none once it leaves.
-        btn_clear.setStyleSheet(_CONFIRM_BTN_PLAIN)
-        btn_cancel.setStyleSheet(_CONFIRM_BTN_HIGHLIGHT)
-        _HighlightFollowsHover((btn_clear, btn_cancel), box, highlights={btn_clear: _CONFIRM_BTN_DANGER})
-        # "No" is preselected: Enter or Esc keep the cache, clearing needs an explicit click on "Yes".
-        box.setDefaultButton(btn_cancel)
-        box.setEscapeButton(btn_cancel)
-        btn_cancel.setFocus()
-        box.exec()
-        if box.clickedButton() is btn_clear:
+        if box.exec() == QMessageBox.StandardButton.Yes:
             self._execute_cache_clear()
 
     def _stop_maintenance_worker(self):
@@ -1050,6 +1028,106 @@ class MainWindow(QMainWindow):
         self.cache_worker.finished_clear.connect(_on_finished)
         self.cache_worker.start()
         self._sync_controls_state()
+
+    # ------------------------------------------------------------------
+    # Tools: Delete Empty Folders
+    # ------------------------------------------------------------------
+    def _on_tool_clicked(self, item: QListWidgetItem):
+        if item is self.item_empty_dirs and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+            self._select_mode_row(self.current_mode)
+            self._find_empty_folders()
+
+    def _show_indeterminate_progress(self, title: str):
+        self.stage_widget.setVisible(True)
+        self.lbl_stage_current.setText(title)
+        self.lbl_stage_all.setVisible(False)
+        self.progress_all.setVisible(False)
+        self.lbl_pct_all.setVisible(False)
+        self.progress_current.setRange(0, 0)
+        self.lbl_pct_current.setText("...")
+
+    def _find_empty_folders(self):
+        if self._has_running_operation() or self._is_busy:
+            return
+        roots = [sp.path for sp in self.folder_panel.get_scan_paths()]
+        if not roots:
+            return
+        excluded = self.folder_panel.get_excluded_paths()
+        self._sync_controls_state(busy=True)
+        self._show_indeterminate_progress("Searching... ")
+        self.lbl_status.setText("Looking for empty folders...")
+
+        worker = EmptyFolderWorker(roots, excluded, parent=self)
+        worker.progress.connect(self._on_empty_folder_progress)
+        worker.found.connect(self._on_empty_folders_found)
+        worker.finished.connect(self._on_empty_folder_worker_done)
+        self.empty_dir_worker = worker
+        worker.start()
+
+    @Slot(str, "qint64", "qint64")
+    def _on_empty_folder_progress(self, msg: str, current: int, total: int):
+        if total > 0:
+            self._on_operation_progress("Deleting... ", current, total)
+        self.lbl_status.setText(msg)
+
+    @Slot()
+    def _on_empty_folder_worker_done(self):
+        """Runs after every EmptyFolderWorker; only a search stopped before reporting is still current here."""
+        worker = self.sender()
+        if worker is not None and worker is self.empty_dir_worker:
+            self.empty_dir_worker = None
+            self._on_operation_progress("", 0, 0)
+            self.lbl_status.setText("Search for empty folders stopped.")
+        self._sync_controls_state(busy=False)
+
+    @Slot(list)
+    def _on_empty_folders_found(self, paths: List[str]):
+        self.empty_dir_worker = None
+        self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+        if not paths:
+            self.lbl_status.setText("No empty folders found.")
+            return
+        if getattr(self, "_close_pending", False):
+            return
+
+        count = len(paths)
+        folder_word = "folder" if count == 1 else "folders"
+        message = (
+            f"Found <b>{count:,}</b> empty {folder_word} in the Folders to Scan."
+            f"<br><br>Confirm Deletion? Folders in the Excluded Folders list are never touched."
+            f"<br><br>This action cannot be undone!"
+        )
+        msg_box = self._build_confirm_dialog(title="Delete Empty Folders?", message=message)
+        if msg_box.exec() != QMessageBox.StandardButton.Yes:
+            self.lbl_status.setText(f"{count:,} empty {folder_word} found. Nothing was deleted.")
+            return
+
+        self._sync_controls_state(busy=True)
+        self._on_operation_progress("Deleting... ", 0, count)
+        worker = EmptyFolderWorker([], [], to_remove=paths, parent=self)
+        worker.progress.connect(self._on_empty_folder_progress)
+        worker.removed.connect(self._on_empty_folders_removed)
+        worker.finished.connect(self._on_empty_folder_worker_done)
+        self.empty_dir_worker = worker
+        worker.start()
+
+    @Slot(list, list)
+    def _on_empty_folders_removed(self, removed: List[str], errors: List[str]):
+        self.empty_dir_worker = None
+        self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+        folder_word = "folder" if len(removed) == 1 else "folders"
+        status = f"{len(removed):,} empty {folder_word} deleted."
+        if errors:
+            status += f" {len(errors):,} could not be deleted."
+        self.lbl_status.setText(status)
+        if errors and not getattr(self, "_close_pending", False):
+            QMessageBox.warning(
+                self,
+                "Completed with Warnings",
+                f"{status}\n\n" + "\n".join(errors[:5]),
+            )
 
     def _start_scan(self):
         scan_paths = self.folder_panel.get_scan_paths()
@@ -1109,6 +1187,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("Stopping file action...")
             self.btn_stop.setEnabled(False)
             self.file_worker.requestInterruption()
+        elif getattr(self, "empty_dir_worker", None) and self.empty_dir_worker.isRunning():
+            self.lbl_status.setText("Stopping...")
+            self.btn_stop.setEnabled(False)
+            self.empty_dir_worker.requestInterruption()
         elif self._updates.is_busy():
             self.lbl_status.setText("Cancelling update...")
             self.btn_stop.setEnabled(False)
@@ -1122,6 +1204,7 @@ class MainWindow(QMainWindow):
                 self.worker,
                 getattr(self, "file_worker", None),
                 getattr(self, "cache_worker", None),
+                getattr(self, "empty_dir_worker", None),
             )
         )
 
@@ -1298,47 +1381,9 @@ class MainWindow(QMainWindow):
                 pass
         return total
 
-    def _build_confirm_dialog(
-        self,
-        title: str,
-        message: str,
-    ) -> QMessageBox:
-        """Build a balanced, iconless-body confirmation dialog with a warning title icon and Yes/No shortcuts."""
-        from dupeclean.ui.theme import create_warning_icon
-
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle(title)
-        msg_box.setTextFormat(Qt.TextFormat.RichText)
-        msg_box.setText(message)
-        msg_box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        msg_box.setDefaultButton(QMessageBox.StandardButton.No)
-        msg_box.setIcon(QMessageBox.Icon.NoIcon)
-        msg_box.setWindowIcon(create_warning_icon())
-
-        # Remove QMessageBox's empty column-0 icon spacer so left/right body margins match cleanly
-        layout = msg_box.layout()
-        if layout is not None:
-            for idx in range(layout.count() - 1, -1, -1):
-                _, col, _, _ = layout.getItemPosition(idx)
-                item = layout.itemAt(idx)
-                if col == 0 and item is not None and item.widget() is None:
-                    layout.takeAt(idx)
-            label = msg_box.findChild(QLabel, "qt_msgbox_label")
-            if label is not None:
-                layout.removeWidget(label)
-                layout.addWidget(label, 0, 0, 1, 2)
-            layout.setContentsMargins(16, 14, 16, 14)
-
-        # Ensure '&Yes' and '&No' mnemonics (Alt+Y / Alt+N) are consistently set
-        for std_btn, label in (
-            (QMessageBox.StandardButton.Yes, "&Yes"),
-            (QMessageBox.StandardButton.No, "&No"),
-        ):
-            btn = msg_box.button(std_btn)
-            if btn is not None:
-                btn.setText(label)
-
-        return msg_box
+    def _build_confirm_dialog(self, title: str, message: str, destructive: bool = True) -> QMessageBox:
+        """Standard Yes/No confirmation (layout, colors, shortcuts and sound live in ui.confirm_dialog)."""
+        return build_confirm_dialog(self, title, message, destructive=destructive)
 
     def _confirm_file_action(
         self,
@@ -1347,6 +1392,7 @@ class MainWindow(QMainWindow):
         prompt_template: str,
         full_group_warning: str,
         is_permanent: bool = False,
+        destructive: bool = True,
     ) -> bool:
         """Prompt confirmation for file actions, escalating warning if any group has 100% of files selected."""
         size_str = format_size(self._safe_total_size(selected))
@@ -1362,7 +1408,7 @@ class MainWindow(QMainWindow):
         if is_permanent:
             message += "<br><br>This action cannot be undone!"
 
-        msg_box = self._build_confirm_dialog(title=title, message=message)
+        msg_box = self._build_confirm_dialog(title=title, message=message, destructive=destructive)
         return msg_box.exec() == QMessageBox.StandardButton.Yes
 
     def _delete_selected_to_trash(self):
@@ -1407,6 +1453,7 @@ class MainWindow(QMainWindow):
             f"Move {{count:,}} selected file(s) ({{size}}) to:<br>{dest_safe}?",
             "<b>ATTENTION:</b> You are about to move <b>ALL</b> copies in {groups:,} {group_word}!",
             is_permanent=False,
+            destructive=False,
         ):
             self._start_file_action(selected, "move", dest_dir=dest_path)
 

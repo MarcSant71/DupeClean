@@ -359,9 +359,16 @@ QMenu {
     padding: 4px;
 }
 QMenu::item {
-    padding: 6px 18px;
+    /* Qt adds its own space after the text, so a smaller right padding keeps both sides even */
+    padding: 6px 8px 6px 16px;
     border-radius: 4px;
     font-size: 12px;
+}
+/* Checkmark column (menus with checkable items): narrow, so the text isn't pushed far right */
+QMenu::indicator {
+    width: 12px;
+    height: 12px;
+    left: 9px;
 }
 QMenu::item:selected {
     background-color: #0284c7;

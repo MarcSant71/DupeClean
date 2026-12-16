@@ -164,13 +164,17 @@ class FolderPanel(QWidget):
         exc_layout.addWidget(self.list_excluded)
 
         btn_layout_exc = QHBoxLayout()
-        self.btn_add_exc = QPushButton("+ Add Exclusion")
+        # Same three buttons, labels and behavior as the Folders to Scan side
+        self.btn_add_exc = QPushButton("+ Add Folder")
         self.btn_add_exc.clicked.connect(self._browse_excluded_folder)
-        self.btn_remove_exc = QPushButton("- Remove")
+        self.btn_remove_exc = QPushButton("- Remove Selected")
         self.btn_remove_exc.clicked.connect(self._remove_selected_excluded)
+        self.btn_clear_exc = QPushButton("Clear All")
+        self.btn_clear_exc.clicked.connect(self._clear_all_excluded)
 
         btn_layout_exc.addWidget(self.btn_add_exc)
         btn_layout_exc.addWidget(self.btn_remove_exc)
+        btn_layout_exc.addWidget(self.btn_clear_exc)
         exc_layout.addLayout(btn_layout_exc)
 
         main_layout.addWidget(exc_group, stretch=1)
@@ -311,10 +315,12 @@ class FolderPanel(QWidget):
     def _update_buttons_state(self, *args):
         has_inc = self.table_included.rowCount() > 0
         has_inc_sel = bool(self.table_included.selectedIndexes())
+        has_exc = self.list_excluded.count() > 0
         has_exc_sel = len(self.list_excluded.selectedItems()) > 0
         self.btn_remove_inc.setEnabled(has_inc_sel)
         self.btn_clear_inc.setEnabled(has_inc)
         self.btn_remove_exc.setEnabled(has_exc_sel)
+        self.btn_clear_exc.setEnabled(has_exc)
 
     def _on_included_rows_inserted(self, *args):
         self._update_buttons_state()
@@ -354,6 +360,9 @@ class FolderPanel(QWidget):
     def _remove_selected_excluded(self):
         for item in self.list_excluded.selectedItems():
             self.list_excluded.takeItem(self.list_excluded.row(item))
+
+    def _clear_all_excluded(self):
+        self.list_excluded.clear()
 
     def get_scan_paths(self) -> List[ScanPath]:
         """Extract the configured ScanPath list with the reference flag."""

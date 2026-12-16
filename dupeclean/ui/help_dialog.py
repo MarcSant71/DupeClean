@@ -663,6 +663,15 @@ class HelpDialog(QDialog):
                 <li><b>Surveillance & CCTV Ready:</b> Fully supports raw DVR containers (such as Dahua/Hikvision <code>.dav</code> clips) and normalized infrared night-vision footage.</li>
             </ul>
         </div>
+
+        <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">🧹 Delete Empty Folders (Tool)</h3>
+            <ul>
+                <li><b>What it does:</b> Finds every folder inside the <b>Folders to Scan</b> that holds no files (only, at most, other empty folders), lists them and deletes them after you confirm.</li>
+                <li><b>Never touched:</b> <b>Excluded Folders</b> and everything inside them, the folders you added themselves, folder links (junctions/symlinks), Windows system folders and folders that can't be read.</li>
+                <li><b>Safe by design:</b> Folders are removed one by one, deepest first, with a call Windows refuses for any folder that isn't empty, so a file that appears after the search is never lost. Only folder listings are read, never file contents.</li>
+            </ul>
+        </div>
         """
         return self._create_browser(html)
 
