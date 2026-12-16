@@ -663,7 +663,7 @@ def extract_video_embeddings(
                 max_in_flight = num_workers * 3
                 # Per-device read cap: a HDD gets 2 decoders at a time instead of every worker seeking on it
                 vid_sched: DeviceScheduler = DeviceScheduler.build(
-                    cpu_paths, lambda k: device_read_cap(k, "video", cpu_cnt), rotate=True
+                    cpu_paths, lambda k: device_read_cap(k, "video", cpu_cnt), rotate=True, workload="video"
                 )
                 path_device: Dict[str, str] = {
                     str(item): g.key for g in vid_sched.groups for item in g.items
@@ -685,8 +685,9 @@ def extract_video_embeddings(
                 def _has_pending() -> bool:
                     return bool(retry_paths) or vid_sched.remaining > 0
 
-                def _release(p_done: str) -> None:
-                    vid_sched.done(path_device[p_done])
+                def _release(p_done: str, decoded: bool = False) -> None:
+                    # a decoded video counts 1 unit: its device's cap follows videos/s (see AdaptiveCap)
+                    vid_sched.done(path_device[p_done], 1.0 if decoded else None)
 
                 def _refill() -> bool:
                     nonlocal cpu_submitted_in_cycle
@@ -748,19 +749,21 @@ def extract_video_embeddings(
                     for fut in done_futs:
                         started_at.pop(fut, None)
                         p_src = in_flight.pop(fut)
-                        _release(p_src)
                         try:
                             res = fut.result()
                         except BrokenProcessPool:
+                            _release(p_src)
                             pool_broken = True
                             crashed_batch.append(p_src)
                             break
                         except Exception as exc:
+                            _release(p_src)
                             if use_cuvid_pool:
                                 quarantine_paths.append(p_src)
                             else:
                                 _tombstone_poison_path(p_src, f"Worker exception ({type(exc).__name__}: {exc})")
                             continue
+                        _release(p_src, decoded=True)
                         _handle_cpu_decoded_result(res)
 
                     if not pool_broken and hung_futs:

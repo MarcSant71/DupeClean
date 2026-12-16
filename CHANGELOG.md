@@ -3,6 +3,7 @@
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
 ### What's New in v2.0.5
+- **Network and iSCSI drives tune themselves.** DupeClean can't tell what's behind a NAS or iSCSI drive (hard disks, an SSD cache, a fast or slow link), so it now measures each one's speed during the scan and reads more files at once when that helps, or fewer when it doesn't. On a NAS with an SSD cache this measured up to 7% faster (one run up to 36%); local hard drives and SSDs keep their measured settings.
 - **Analyzing similarities** shows how many comparisons are done and how many per second, and its progress bar now moves at an even pace (it used to crawl at first and race at the end). Useful on very large libraries, where this step can take minutes.
 
 ### What's New in v2.0.4

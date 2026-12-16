@@ -389,7 +389,9 @@ def find_exact_duplicates(
         if to_deep_check and not (stop_check and stop_check()):
             # Per-physical-device pull scheduling (see Stage 2): all devices stream concurrently
             cpu = os.cpu_count() or 4
-            deep_sched = DeviceScheduler.build(to_deep_check, lambda k: _drive_worker_cap(k, "deep", cpu))
+            deep_sched = DeviceScheduler.build(
+                to_deep_check, lambda k: _drive_worker_cap(k, "deep", cpu), workload="stream"
+            )
             deep_workers = deep_sched.suggested_workers(_MAX_IO_THREADS)
 
             deep_processed = deep_cached_count
@@ -417,11 +419,13 @@ def find_exact_duplicates(
                     if got is None:
                         break
                     rec, dev = got
+                    res = None
                     try:
                         try:
                             res = _compute_full_hash_worker(rec, mv, stop_check)
                         finally:
-                            deep_sched.done(dev)
+                            # whole file streamed: its bytes drive this device's adaptive cap
+                            deep_sched.done(dev, rec.size if res is not None else None)
                     except Exception:
                         res = None
 

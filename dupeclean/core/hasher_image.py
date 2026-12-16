@@ -306,7 +306,7 @@ def extract_image_embeddings(
     # own cap and in directory order. A slot covers only the READ of a file: decoding runs after the slot is
     # freed, so a HDD read by one reader at a time still feeds every CPU core with photos to decode. Rotation staggers each device's starting point so mirrored backups read
     # different halves first: every copy met later on the other device resolves via the 8 KB intra-L3 probe.
-    io_sched = DeviceScheduler.build(to_process, _image_device_cap, rotate=True)
+    io_sched = DeviceScheduler.build(to_process, _image_device_cap, rotate=True, workload="bulk")
 
     # Identify sizes repeated within this scan; intra_l3_sizes is populated dynamically ONLY after
     # copy #1 actually completes GPU inference, so copy #1 uses full sequential read-ahead (zero O_RANDOM penalty!)
@@ -336,8 +336,9 @@ def extract_image_embeddings(
     spectral_weight_rgb = (u16 + v16 + 1.0).pow(ALPHA).unsqueeze(0).unsqueeze(0)
 
     # Enough threads to fill every device's read slots AND keep the CPU decoding while they read
+    # (devices adapt their read cap at run time, so the pool is sized for their upper bounds)
     num_workers = max(
-        io_sched.suggested_workers(max(4, cpu_cnt)),
+        io_sched.suggested_workers(min(32, max(16, cpu_cnt))),
         min(uncached_total, max(4, min(16, cpu_cnt))),
     )
 
@@ -371,9 +372,10 @@ def extract_image_embeddings(
             opened_ok = False
             slot = [dev_key]
 
-            def _release_slot() -> None:
+            def _release_slot(read_bytes: Optional[int] = None) -> None:
+                # read_bytes: whole file read -> drives this device's adaptive cap; None = cache hit/failure
                 if slot:
-                    io_sched.done(slot.pop())
+                    io_sched.done(slot.pop(), read_bytes)
 
             drv = os.path.splitdrive(str(rec.path))[0].upper()
             supports_fid = drive_supports_fid.get(drv, False)
@@ -452,7 +454,7 @@ def extract_image_embeddings(
                             raw_bytes = f.read(max(rec.size + 1, 8192))
                             if len(raw_bytes) > rec.size:
                                 raw_bytes += f.read()
-                            _release_slot()  # the file is in RAM: free the device for the next reader
+                            _release_slot(len(raw_bytes))  # the file is in RAM: free the device for the next reader
                             if rec.prefix_hash is None:
                                 rec.prefix_hash = compute_prefix_hash_from_bytes(raw_bytes)
                             arr = _decode_image_from_stream(io.BytesIO(raw_bytes), target_size=decode_size)
@@ -461,6 +463,7 @@ def extract_image_embeddings(
                                 rec.prefix_hash = compute_prefix_hash_from_stream(f, rec.size)
                                 f.seek(0)
                             arr = _decode_image_from_stream(f, target_size=decode_size)
+                            _release_slot(rec.size)
                 finally:
                     _release_slot()
                 # Keep the pixel-verify thumbnail from this same decode: that pass then never reads the file
