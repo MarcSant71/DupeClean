@@ -6,6 +6,7 @@ Every release, newest first. The release page on GitHub shows only the latest ch
 - **Delete Empty Folders.** A new tool in the left sidebar finds every empty folder inside your Folders to Scan and, after you confirm, deletes them. Excluded Folders, the folders you added and Windows system folders are never touched.
 - The **Excluded Folders** box now has the same buttons as **Folders to Scan**: **+ Add Folder**, **- Remove Selected** and **Clear All**.
 - Every Yes/No confirmation (Clear Cache, Trash, Move, Delete, Delete Empty Folders) now looks, behaves and sounds the same: **No** is preselected, **Yes** turns red on hover when something is deleted, and the Windows warning sound plays.
+- If you have v2.0.0 or later, update with one click: use the **Update to 2.1.0** button at the top (about 12 MB).
 
 ### What's New in v2.0.5
 - **Network and iSCSI drives tune themselves.** DupeClean can't tell what's behind a NAS or iSCSI drive (hard disks, an SSD cache, a fast or slow link), so it now measures each one's speed during the scan and reads more files at once when that helps, or fewer when it doesn't. On a NAS with an SSD cache this measured up to 7% faster (one run up to 36%); local hard drives and SSDs keep their measured settings.
