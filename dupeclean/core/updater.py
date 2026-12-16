@@ -41,7 +41,6 @@ _TIMEOUT_S = 15
 class UpdateInfo:
     version: str
     html_url: str
-    summary: str = ""
     app_url: str = ""
     app_sha256: str = ""
     app_size: int = 0
@@ -131,7 +130,6 @@ def fetch_latest(current_version: str) -> Optional[UpdateInfo]:
         try:
             data = _get_json(manifest["browser_download_url"])
             app_asset = assets.get(data.get("app_asset", ""))
-            info.summary = str(data.get("summary", ""))
             info.runtime_id = str(data.get("runtime_id", ""))
             info.app_sha256 = str(data.get("app_sha256", "")).lower()
             info.app_size = int(data.get("app_size", 0) or 0)

@@ -16,7 +16,6 @@ collected for the CUDA build.
 
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -178,27 +177,6 @@ def build_lite() -> None:
 
 # ---- manifest ------------------------------------------------------------------------------
 
-def _short_summary(bullet: str) -> str:
-    """Keep the update prompt short: the bold title (if any) plus the sentence after it, without markdown."""
-    m = re.match(r"\*\*(.+?)\*\*\s*(.*)", bullet)
-    title, rest = (m.group(1).strip(), m.group(2)) if m else ("", bullet)
-    first = re.split(r"(?<=[.!?])\s+", rest.strip(), maxsplit=1)[0]
-    text = f"{title} {first}".strip() if title else first
-    return re.sub(r"[*`]", "", text).strip()
-
-
-def release_summary() -> str:
-    """First bullet of this version's section in RELEASE_NOTES.md, shortened for the update prompt."""
-    text = (ROOT_DIR / "RELEASE_NOTES.md").read_text(encoding="utf-8")
-    m = re.search(rf"^### What's New in v{re.escape(VERSION)}\s*$(.*?)(?=^### |\Z)", text, re.M | re.S)
-    if not m:
-        return ""
-    for line in m.group(1).splitlines():
-        if line.startswith("- "):
-            return _short_summary(line[2:])
-    return ""
-
-
 def write_manifest() -> None:
     exe = APP_DIR / updater.EXE_NAME
     rid = updater.installed_runtime_id(APP_DIR)
@@ -221,7 +199,6 @@ def write_manifest() -> None:
         "lite_size": LITE_ZIP.stat().st_size if LITE_ZIP.is_file() else 0,
         "components_tag": catalog["tag"],
         "packs": catalog["packs"],
-        "summary": release_summary(),
     }
     MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"{APP_ZIP.name}: {len(data) / 1048576:.1f} MB")

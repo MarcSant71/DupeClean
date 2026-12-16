@@ -2,6 +2,9 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.1.2
+- The update prompt is shorter: it shows only the new version, the one you have and the download size. **See what's new** opens the full release notes.
+
 ### What's New in v2.1.1
 - **Similar Videos finds copies of the same video in another format.** A video and its copy re-encoded in another codec (for example HEVC and H.264) with different timestamps (as video converters often write) could compare at only 30-85% and were never grouped at 95% or 98%. DupeClean now compares exactly the same moments of both copies, so these copies score 98-100%.
 - The video preview now shows the same moment for every copy of a video, whatever its format.

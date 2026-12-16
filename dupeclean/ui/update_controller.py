@@ -137,11 +137,10 @@ class UpdateController(QObject):
         if info is None:
             return
         small = updater.can_self_update(info)
-        notes = f"<p>{html.escape(info.summary)}</p>" if info.summary else ""
         link = f'<p><a href="{html.escape(info.html_url)}" style="color:#38bdf8;">See what\'s new</a></p>'
         head = (
             f"<b>Update DupeClean?</b><p>Version <b>{html.escape(info.version)}</b> is available "
-            f"(you have {__version__}).</p>{notes}"
+            f"(you have {__version__}).</p>"
         )
         box = QMessageBox(self._window)
         box.setIcon(QMessageBox.Icon.Information)
