@@ -8,21 +8,21 @@ import os
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
 
-# Colors at the same size as the theme's buttons: padding + border add up to the theme's 7px x 12px
-# on every state, so hovering never resizes a button.
+# Windows dialog button size (75 x 23 at 100% scale, like Explorer's Yes/No): padding + border add up to
+# 3px x 12px on every state, so hovering never resizes a button.
 CONFIRM_BTN_PLAIN = (
     "QPushButton { background-color: #3a3a3d; border: 1px solid #3a3a3d; color: #ffffff;"
-    " padding: 6px 11px; border-radius: 5px; font-weight: 500; }"
+    " padding: 2px 11px; min-width: 51px; border-radius: 4px; font-weight: 500; }"
 )
 CONFIRM_BTN_HIGHLIGHT = (
     "QPushButton { background-color: #f3f6fa; border: 2px solid #ffffff; color: #0067c0;"
-    " padding: 5px 10px; border-radius: 5px; font-weight: 500; }"
+    " padding: 1px 10px; min-width: 51px; border-radius: 4px; font-weight: 500; }"
     "QPushButton:pressed { background-color: #e3e9f0; }"
 )
 # Highlight for a destructive choice ("Yes" on Clear Cache, Trash, Delete): Windows red instead of white.
 CONFIRM_BTN_DANGER = (
     "QPushButton { background-color: #c42b1c; border: 2px solid #e0584a; color: #ffffff;"
-    " padding: 5px 10px; border-radius: 5px; font-weight: 500; }"
+    " padding: 1px 10px; min-width: 51px; border-radius: 4px; font-weight: 500; }"
     "QPushButton:pressed { background-color: #a32315; }"
 )
 
