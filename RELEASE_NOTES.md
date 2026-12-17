@@ -2,6 +2,10 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.2.1
+- **Updated runtime (Python 3.12) with full cache compatibility.** The standalone package now runs on Python 3.12 with updated PySide6 and PyTorch libraries, and fixes a Windows cache error where 64-bit volume serial numbers could prevent saving file signatures to SQLite. Existing caches from previous versions continue working without rescanning.
+- Because this release updates the bundled runtime, clicking **Update to 2.2.1** opens the download page so you can grab the new package while keeping your `data/` folder.
+
 ### What's New in v2.2.0
 - **Full Scan.** A new tool in the left sidebar runs Duplicate Files, Similar Images and Similar Videos one after another with a single click, so all your files are analyzed and saved in the cache, for example overnight or while you're away. Afterwards a scan in any mode only reads files that are new or changed. The folders are listed once for all three modes, the sidebar shows which mode is running, and your PC won't go to sleep until it's done (the screen can still turn off).
 - If you have v2.0.0 or later, update with one click: use the **Update to 2.2.0** button at the top (about 12 MB).
