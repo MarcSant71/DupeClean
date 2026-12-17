@@ -39,9 +39,18 @@ with urllib.request.urlopen(req) as resp:
     rel_data = json.loads(resp.read().decode('utf-8'))
 rel_id = rel_data['id']
 
-# 3. Read RELEASE_NOTES.md directly as UTF-8
-notes_file = ROOT_DIR / "RELEASE_NOTES.md"
-body_text = notes_file.read_text(encoding="utf-8")
+# 3. Read RELEASE_NOTES.md directly as UTF-8 (only the section for VERSION)
+import re
+raw_notes = (ROOT_DIR / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+parts = re.split(r"(?m)^(?=### What's New in )", raw_notes)
+header = parts[0].strip()
+footer_split = parts[-1].split("\n---", 1)
+footer = ("\n---" + footer_split[1]).strip() if len(footer_split) > 1 else ""
+target_section = next(
+    (p.split("\n---", 1)[0].strip() for p in parts[1:] if p.startswith(f"### What's New in {VERSION}")),
+    "",
+)
+body_text = "\n\n".join(x for x in (header, target_section, footer) if x) + "\n" if target_section else raw_notes
 
 # 4. Patch release via GitHub API
 payload = json.dumps({

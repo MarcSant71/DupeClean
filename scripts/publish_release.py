@@ -137,8 +137,18 @@ for path in PACK_FILES:
     else:
         upload_asset(comp_rel['id'], path, "application/zip")
 
-# 3. Read release notes
-body_text = NOTES_PATH.read_text(encoding="utf-8")
+# 3. Read release notes (only the section for VERSION, keeping header + footer)
+import re
+raw_notes = NOTES_PATH.read_text(encoding="utf-8")
+parts = re.split(r"(?m)^(?=### What's New in )", raw_notes)
+header = parts[0].strip()
+footer_split = parts[-1].split("\n---", 1)
+footer = ("\n---" + footer_split[1]).strip() if len(footer_split) > 1 else ""
+target_section = next(
+    (p.split("\n---", 1)[0].strip() for p in parts[1:] if p.startswith(f"### What's New in {VERSION}")),
+    "",
+)
+body_text = "\n\n".join(x for x in (header, target_section, footer) if x) + "\n" if target_section else raw_notes
 
 # 4. Check if current release already exists
 target_rel = next((r for r in releases if r.get('tag_name') == VERSION), None)
