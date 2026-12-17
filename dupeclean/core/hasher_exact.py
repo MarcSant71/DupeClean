@@ -15,7 +15,7 @@ from collections import defaultdict
 from typing import List, Callable, Optional, Tuple
 import xxhash
 from dupeclean.core.models import FileRecord, DuplicateGroup, ScanMode, format_size
-from dupeclean.core.cache import CacheManager
+from dupeclean.core.cache import CacheManager, normalize_file_id, normalize_volume_id
 from dupeclean.core.error_logger import log_file_error
 from dupeclean.core.scanner import get_volume_capabilities
 from dupeclean.core.io_scheduler import DeviceScheduler, device_read_cap
@@ -51,8 +51,8 @@ def _capture_fstat_ids(f, rec: FileRecord) -> None:
         return
     try:
         st = os.fstat(f.fileno())
-        rec.volume_id = getattr(st, "st_dev", 0) or 0
-        rec.file_id = getattr(st, "st_ino", 0) or 0
+        rec.volume_id = normalize_volume_id(getattr(st, "st_dev", 0))
+        rec.file_id = normalize_file_id(getattr(st, "st_ino", 0))
     except OSError:
         pass
 

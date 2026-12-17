@@ -34,6 +34,8 @@ from dupeclean.core.cache import (
     _open_random_binary,
     compute_prefix_hash_from_bytes,
     compute_prefix_hash_from_stream,
+    normalize_file_id,
+    normalize_volume_id,
 )
 from dupeclean.core.neural_backbone import (
     NEURAL_INPUT_SIZE,
@@ -390,8 +392,8 @@ def extract_image_embeddings(
                         opened_ok = True
                         if supports_fid and (rec.volume_id == 0 or rec.file_id == 0):
                             st = os.fstat(f.fileno())
-                            rec.volume_id = getattr(st, "st_dev", 0) or 0
-                            rec.file_id = getattr(st, "st_ino", 0) or 0
+                            rec.volume_id = normalize_volume_id(getattr(st, "st_dev", 0))
+                            rec.file_id = normalize_file_id(getattr(st, "st_ino", 0))
 
                         # Inline Tier 2 (L2): 0 bytes read from image body on moved/renamed files
                         if has_l2 and rec.volume_id > 0 and rec.file_id > 0:

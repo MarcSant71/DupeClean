@@ -187,14 +187,39 @@ class _CacheProgressTracker:
             self._callback(f"{self.base_label} ({self.total:,}/{self.total:,})...", self.total, self.total)
 
 
+_SQLITE_INT64_MAX = 0x7FFFFFFFFFFFFFFF
+
+
+def normalize_volume_id(st_dev: int) -> int:
+    """
+    Normalize os.stat().st_dev to a SQLite-safe positive integer.
+    On Windows, Python 3.12+ returns the full unsigned 64-bit NTFS Volume Serial Number,
+    which overflows SQLite signed int64 when bit 63 is set. Masking to the lower 32 bits
+    matches Python <= 3.11 on Windows and preserves compatibility with existing cache DBs.
+    """
+    if not st_dev:
+        return 0
+    if os.name == "nt":
+        return int(st_dev) & 0xFFFFFFFF
+    return int(st_dev) & _SQLITE_INT64_MAX
+
+
+def normalize_file_id(st_ino: int) -> int:
+    """Normalize os.stat().st_ino so it never overflows SQLite signed int64."""
+    if not st_ino:
+        return 0
+    val = int(st_ino)
+    return val if val <= _SQLITE_INT64_MAX else (val & _SQLITE_INT64_MAX)
+
+
 def _stat_record_file_id(rec: FileRecord) -> None:
     """Collect real volume_id and file_id via os.stat() assuming an already-validated volume."""
     if rec.volume_id > 0 and rec.file_id > 0:
         return
     try:
         st = os.stat(rec.path, follow_symlinks=False)
-        rec.volume_id = getattr(st, "st_dev", 0) or 0
-        rec.file_id = getattr(st, "st_ino", 0) or 0
+        rec.volume_id = normalize_volume_id(getattr(st, "st_dev", 0))
+        rec.file_id = normalize_file_id(getattr(st, "st_ino", 0))
     except OSError:
         pass
 
@@ -259,7 +284,7 @@ def _get_drive_volume_id(path: Path, drive_vol_cache: Dict[str, int]) -> int:
     vol_id = drive_vol_cache.get(key)
     if vol_id is None:
         try:
-            vol_id = getattr(os.stat(key + "\\"), "st_dev", 0) or 0
+            vol_id = normalize_volume_id(getattr(os.stat(key + "\\"), "st_dev", 0))
         except OSError:
             vol_id = 0
         drive_vol_cache[key] = vol_id
@@ -368,15 +393,35 @@ _IMAGE_UPSERT_SQL = """
 """
 
 
+def _norm_exact_entries(entries: List[Tuple]) -> List[Tuple]:
+    out = []
+    for e in entries:
+        if len(e) >= 7:
+            out.append((e[0], e[1], e[2], e[3], e[4], normalize_volume_id(e[5]), normalize_file_id(e[6])))
+        else:
+            out.append((e[0], e[1], e[2], e[3], e[4], 0, 0))
+    return out
+
+
 def _norm_image_entries(entries: List[Tuple]) -> List[Tuple]:
     out = []
     for e in entries:
         if len(e) >= 8:
-            out.append(tuple(e[:8]))
+            out.append((e[0], e[1], e[2], e[3], normalize_volume_id(e[4]), normalize_file_id(e[5]), e[6], e[7]))
         elif len(e) == 7:
-            out.append((*e, None))
+            out.append((e[0], e[1], e[2], e[3], normalize_volume_id(e[4]), normalize_file_id(e[5]), e[6], None))
         else:
             out.append((e[0], e[1], e[2], e[3], 0, 0, None, None))
+    return out
+
+
+def _norm_video_entries(entries: List[Tuple]) -> List[Tuple]:
+    out = []
+    for e in entries:
+        if len(e) >= 8:
+            out.append((e[0], e[1], e[2], e[3], e[4], normalize_volume_id(e[5]), normalize_file_id(e[6]), e[7]))
+        else:
+            out.append((e[0], e[1], e[2], e[3], e[4], 0, 0, None))
     return out
 
 
@@ -449,8 +494,7 @@ class CacheManager:
                     file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_exact.file_id END;
             """
             fallback_fn = self.save_exact_batch
-            def _norm(entries: List[Tuple]) -> List[Tuple]:
-                return [e[:7] if len(e) >= 7 else (e[0], e[1], e[2], e[3], e[4], 0, 0) for e in entries]
+            _norm = _norm_exact_entries
         elif kind == "images":
             sql = _IMAGE_UPSERT_SQL
             fallback_fn = self.save_image_batch
@@ -469,8 +513,7 @@ class CacheManager:
                     prefix_hash=COALESCE(excluded.prefix_hash, cache_videos.prefix_hash);
             """
             fallback_fn = self.save_video_batch
-            def _norm(entries: List[Tuple]) -> List[Tuple]:
-                return [e[:8] if len(e) >= 8 else (e[0], e[1], e[2], e[3], e[4], 0, 0, None) for e in entries]
+            _norm = _norm_video_entries
         else:
             raise ValueError(f"Unknown cache writer kind: {kind}")
 
@@ -710,6 +753,8 @@ class CacheManager:
         vol_eligible: List[FileRecord] = []
         for r in uncached:
             if r.volume_id > 0 and r.file_id > 0:
+                r.volume_id = normalize_volume_id(r.volume_id)
+                r.file_id = normalize_file_id(r.file_id)
                 if r.volume_id in known_volumes:
                     vol_eligible.append(r)
                 continue
@@ -967,12 +1012,7 @@ class CacheManager:
         """Insert or update a batch of hashes in the exact cache."""
         if not entries:
             return
-        norm_entries = []
-        for e in entries:
-            if len(e) >= 7:
-                norm_entries.append(e[:7])
-            else:
-                norm_entries.append((e[0], e[1], e[2], e[3], e[4], 0, 0))
+        norm_entries = _norm_exact_entries(entries)
 
         with self._get_connection() as conn:
             conn.executemany("""
@@ -1368,12 +1408,7 @@ class CacheManager:
         """Save batch of decoded videos to cache."""
         if not entries:
             return
-        norm_entries = []
-        for e in entries:
-            if len(e) >= 8:
-                norm_entries.append(e[:8])
-            else:
-                norm_entries.append((e[0], e[1], e[2], e[3], e[4], 0, 0, None))
+        norm_entries = _norm_video_entries(entries)
 
         with self._get_connection() as conn:
             conn.executemany("""
@@ -1422,8 +1457,8 @@ class CacheManager:
             if supports_fid:
                 try:
                     st = os.stat(dst_path, follow_symlinks=False)
-                    vol_id = getattr(st, "st_dev", 0) or 0
-                    f_id = getattr(st, "st_ino", 0) or 0
+                    vol_id = normalize_volume_id(getattr(st, "st_dev", 0))
+                    f_id = normalize_file_id(getattr(st, "st_ino", 0))
                 except OSError:
                     pass
             updates.append((dst_str, vol_id, f_id, src_str))

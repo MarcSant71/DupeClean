@@ -12,7 +12,12 @@ import av
 import numpy as np
 from PIL import Image
 
-from dupeclean.core.cache import _open_random_binary, compute_prefix_hash_from_stream
+from dupeclean.core.cache import (
+    _open_random_binary,
+    compute_prefix_hash_from_stream,
+    normalize_file_id,
+    normalize_volume_id,
+)
 from dupeclean.core.scanner import get_volume_capabilities
 
 # Keep PyAV's native no-op log callback (level None). Any numeric level installs a Python callback that
@@ -366,8 +371,8 @@ def _collect_video_metadata(path_str: str) -> Tuple[int, int, Optional[str]]:
         _, supports_fid = get_volume_capabilities(p)
         with _open_random_binary(p, 0) as f:
             st = os.fstat(f.fileno())
-            vol_id = getattr(st, "st_dev", 0) or 0
-            f_id = (getattr(st, "st_ino", 0) or 0) if supports_fid else 0
+            vol_id = normalize_volume_id(getattr(st, "st_dev", 0))
+            f_id = normalize_file_id(getattr(st, "st_ino", 0)) if supports_fid else 0
             if st.st_size > 0:
                 p_hash = compute_prefix_hash_from_stream(f, st.st_size)
     except Exception:

@@ -37,6 +37,8 @@ from dupeclean.core.cache import (
     _open_random_binary,
     _select_cache_io_workers,
     compute_prefix_hash_from_stream,
+    normalize_file_id,
+    normalize_volume_id,
 )
 from dupeclean.core.scanner import get_volume_capabilities
 from dupeclean.core.io_scheduler import DeviceScheduler, device_read_cap, interleave_by_device
@@ -248,8 +250,8 @@ def extract_video_embeddings(
             with _open_random_binary(rec.path, rec.size) as f:
                 if supports_fid and (rec.volume_id == 0 or rec.file_id == 0):
                     st = os.fstat(f.fileno())
-                    rec.volume_id = getattr(st, "st_dev", 0) or 0
-                    rec.file_id = getattr(st, "st_ino", 0) or 0
+                    rec.volume_id = normalize_volume_id(getattr(st, "st_dev", 0))
+                    rec.file_id = normalize_file_id(getattr(st, "st_ino", 0))
 
                 # Inline L2 hit (0 bytes read from video body)
                 if has_l2 and rec.volume_id > 0 and rec.file_id > 0:

@@ -443,8 +443,8 @@ def crawl_directories(
                             entry_path = entry.path
                             path_key = norm_case(entry_path)
                             # On Windows, DirEntry.stat always has st_dev=0, st_ino=0 (filled lazily in L2)
-                            vol_id = 0 if is_nt else (getattr(st, "st_dev", 0) or 0)
-                            f_id = 0 if is_nt else (getattr(st, "st_ino", 0) or 0)
+                            vol_id = 0 if is_nt else ((getattr(st, "st_dev", 0) or 0) & 0x7FFFFFFFFFFFFFFF)
+                            f_id = 0 if is_nt else ((getattr(st, "st_ino", 0) or 0) & 0x7FFFFFFFFFFFFFFF)
 
                             local_items.append((
                                 path_key,
