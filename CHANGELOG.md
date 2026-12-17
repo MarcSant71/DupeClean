@@ -2,6 +2,11 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.2.2
+- **Automatic in-app updates even when runtime libraries change.** Future updates that upgrade Python, Qt, or PyTorch can now download and apply themselves directly inside DupeClean while preserving your `data/` folder.
+- **Safer `lite` component verification.** On startup, DupeClean now verifies that `lib/torch` matches the bundled component catalog and refreshes mismatched packs automatically instead of failing on old libraries.
+- **Clearer manual update guidance.** When an update must be downloaded manually (such as upgrading from v2.2.0 to Python 3.12), the prompt points to the `lite` package and advises extracting into a new folder and copying your `data/` folder into it.
+
 ### What's New in v2.2.1
 - **Updated runtime (Python 3.12) with full cache compatibility.** The standalone package now runs on Python 3.12 with updated PySide6 and PyTorch libraries, and fixes a Windows cache error where 64-bit volume serial numbers could prevent saving file signatures to SQLite. Existing caches from previous versions continue working without rescanning.
 - Because this release updates the bundled runtime, clicking **Update to 2.2.1** opens the download page so you can grab the new package while keeping your `data/` folder.

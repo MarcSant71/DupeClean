@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.2.1)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.2.2)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.2.1-windows-lite.zip`** (~135 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.2.1-windows-full.7z`** (~1.5 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
+> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.2.2-windows-lite.zip`** (~144 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.2.2-windows-full.7z`** (~1.55 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -190,8 +190,8 @@ To keep the download small, the AI components come separately and only the ones 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
 1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
-   * **`DupeClean-v2.2.1-windows-lite.zip`** (~135 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
-   * **`DupeClean-v2.2.1-windows-full.7z`** (~1.5 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-zip.org/) or WinRAR.
+   * **`DupeClean-v2.2.2-windows-lite.zip`** (~144 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
+   * **`DupeClean-v2.2.2-windows-full.7z`** (~1.55 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-Zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
 The other files on the release page (`…-update-only.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
@@ -201,7 +201,7 @@ What changed in each version: see the [version history](CHANGELOG.md).
 > [!NOTE]
 > **Persistent Cache (`Clear Cache`):** DupeClean stores computed file hashes and visual embeddings in `data/database.sqlite` so repeated scans run much faster. The cache cleans itself, so you normally never need to clear it: entries of files deleted or moved through DupeClean are dropped immediately, and after each completed scan the entries of files or whole scanned folders that no longer exist are removed and the database file is compacted once enough space was freed (folders on a disconnected USB drive or offline NAS are kept). For troubleshooting, to forget a drive you will never reconnect, or to force a full recomputation, use **⋯ → Clear Cache…** at the right end of the top action bar; it shows how many signatures will be lost and asks for confirmation. Saved folder lists and preferences are always preserved. *(Note: the next scan after clearing recomputes every file, which can take hours on large libraries.)*
 >
-> **Updates:** From v1.9.8 on, DupeClean checks for new releases when it opens and shows an **Update to X** button in the top action bar. Most updates download only the new `DupeClean.exe` (about 12 MB), restart the app and keep your `data/` folder; releases that change the bundled libraries open the download page instead. Use **⋯ → Check for Updates** to check manually or to turn off the check at startup.
+> **Updates:** From v1.9.8 on, DupeClean checks for new releases when it opens and shows an **Update to X** button in the top action bar. Most updates download only the new `DupeClean.exe` (about 18 MB), restart the app and keep your `data/` folder; updates that change the bundled libraries download the updated runtime automatically or open the download page (if updating manually, extract into a new folder and copy your `data/` folder into it). Use **⋯ → Check for Updates** to check manually or to turn off the check at startup.
 >
 > **Diagnostic Logs (`logs/`):** Genuine per-file read, hash, or decode failures that remain unreadable after automatic recovery/CPU fallbacks are recorded lazily in `logs/error.log` (`YYYY-MM-DD HH:MM:SS - <path> - <error>`, rotated at 5 MB) with a completion notice on the status bar, while unexpected critical application faults are logged separately in `logs/crash.log`.
 
