@@ -87,16 +87,17 @@ def torch_version() -> str:
 def cpu_torch_dir() -> Path:
     """Staged CPU PyTorch: the CPU wheel's files for the same paths PyInstaller collected in the CUDA build."""
     ver = torch_version()
-    stage = CACHE_DIR / f"torch-{ver}-cpu" / components.TORCH_DIR
+    py_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    stage = CACHE_DIR / f"torch-{ver}-{py_tag}-cpu" / components.TORCH_DIR
     wheels = CACHE_DIR / "wheels"
-    wheel = next(wheels.glob(f"torch-{ver}+cpu-*.whl"), None) if wheels.is_dir() else None
+    wheel = next(wheels.glob(f"torch-{ver}+cpu-{py_tag}-*.whl"), None) if wheels.is_dir() else None
     if wheel is None:
-        print(f"Downloading the official CPU wheel of PyTorch {ver} from download.pytorch.org...")
+        print(f"Downloading the official CPU wheel of PyTorch {ver} ({py_tag}) from download.pytorch.org...")
         subprocess.check_call([
             PYTHON, "-m", "pip", "download", f"torch=={ver}+cpu", "--no-deps", "--only-binary=:all:",
             "--index-url", "https://download.pytorch.org/whl/cpu", "-d", str(wheels),
         ])
-        wheel = next(wheels.glob(f"torch-{ver}+cpu-*.whl"))
+        wheel = next(wheels.glob(f"torch-{ver}+cpu-{py_tag}-*.whl"))
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
     wanted = {p.relative_to(TORCH_DIR).as_posix().lower() for p in TORCH_DIR.rglob("*") if p.is_file()}
