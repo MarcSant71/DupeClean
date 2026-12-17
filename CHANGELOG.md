@@ -2,6 +2,10 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.2.0
+- **Full Scan.** A new tool in the left sidebar runs Duplicate Files, Similar Images and Similar Videos one after another with a single click, so all your files are analyzed and saved in the cache, for example overnight or while you're away. Afterwards a scan in any mode only reads files that are new or changed. The folders are listed once for all three modes, and your PC won't go to sleep until it's done (the screen can still turn off).
+- If you have v2.0.0 or later, update with one click: use the **Update to 2.2.0** button at the top (about 12 MB).
+
 ### What's New in v2.1.2
 - The update prompt is shorter: it shows only the new version, the one you have and the download size. **See what's new** opens the full release notes.
 - **Faster cache upgrades.** When an update changes the cache format, DupeClean now reads only the parts it changes instead of checking the whole cache first: on a 20 GB cache it reads about 4 GB instead of 36 GB. The startup screen shows the real percentage of the upgrade instead of a bar that filled up and stopped.

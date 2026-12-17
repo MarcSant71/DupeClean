@@ -34,7 +34,7 @@ from dupeclean.ui.help_dialog import HelpDialog
 from dupeclean.ui.confirm_dialog import build_confirm_dialog
 from dupeclean.ui.update_controller import UpdateController
 from dupeclean.worker import (
-    ScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker, EmptyFolderWorker,
+    ScanWorker, FullScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker, EmptyFolderWorker,
 )
 
 
@@ -197,6 +197,8 @@ class MainWindow(QMainWindow):
         self._was_cancelled: bool = False
         self._is_busy: bool = False
         self._sidebar_collapsed: bool = False
+        self._full_scan_running: bool = False  # Full Scan in progress (no results to load at the end)
+        self._full_scan_started: float = 0.0
         self._stage_rate_tracker = StageRateTracker()
         self._read_meter = ProcessReadMeter()  # real bytes read by the scan (+ video decoder children)
 
@@ -336,6 +338,15 @@ class MainWindow(QMainWindow):
         item_videos.setSizeHint(QSize(230, 40))
 
         # Tools share the same list as the modes, but act on click and never become the selected mode
+        self.item_full_scan = QListWidgetItem("🔄 Full Scan")
+        self.item_full_scan.setToolTip(
+            "Runs Duplicate Files, Similar Images and Similar Videos one after another on the\n"
+            "Folders to Scan, so every file is analyzed once and saved in the cache.\n"
+            "It can take hours on large folders: afterwards, a scan in any mode only reads what changed.\n"
+            "Your PC won't go to sleep while it runs."
+        )
+        self.item_full_scan.setSizeHint(QSize(230, 40))
+
         self.item_empty_dirs = QListWidgetItem("🧹 Delete Empty Folders")
         self.item_empty_dirs.setToolTip(
             "Finds and deletes empty folders inside the Folders to Scan.\n"
@@ -346,6 +357,7 @@ class MainWindow(QMainWindow):
         self.sidebar_modes.addItem(item_exact)
         self.sidebar_modes.addItem(item_images)
         self.sidebar_modes.addItem(item_videos)
+        self.sidebar_modes.addItem(self.item_full_scan)
         self.sidebar_modes.addItem(self.item_empty_dirs)
         self.sidebar_modes.setCurrentRow(0)
         self.sidebar_modes.currentRowChanged.connect(self._on_mode_changed)
@@ -768,8 +780,9 @@ class MainWindow(QMainWindow):
         self.sidebar_modes.setEnabled(not is_busy)
         # Tools need folders to work on; non-selectable so a click never moves the mode highlight
         tool_flags = Qt.ItemFlag.ItemIsEnabled if has_folders else Qt.ItemFlag.NoItemFlags
-        if self.item_empty_dirs.flags() != tool_flags:
-            self.item_empty_dirs.setFlags(tool_flags)
+        for tool_item in (self.item_full_scan, self.item_empty_dirs):
+            if tool_item.flags() != tool_flags:
+                tool_item.setFlags(tool_flags)
         self.slider_sim.setEnabled(not is_busy)
         self.folder_panel.setEnabled(not is_busy)
         self.btn_select_menu.setEnabled(has_results and not is_busy)
@@ -992,15 +1005,20 @@ class MainWindow(QMainWindow):
         """Start post-scan orphan pruning and WAL checkpoint in background without locking UI controls."""
         if not worker:
             return
-        records = getattr(worker, "last_scanned_records", None)
-        if records is None:
+        if isinstance(worker, FullScanWorker):
+            records_by_mode = worker.records_by_mode
+        else:
+            records = getattr(worker, "last_scanned_records", None)
+            if records is None:
+                return
+            records_by_mode = [(worker.mode, records)]
+        if not records_by_mode:
             return
         self._stop_maintenance_worker()
         mw = CacheMaintenanceWorker(
             scan_paths=worker.scan_paths,
             excluded_paths=worker.excluded_paths,
-            records=records,
-            mode=worker.mode,
+            records_by_mode=records_by_mode,
             parent=self,
         )
         mw.finished.connect(lambda: setattr(self, "_maintenance_worker", None) if self._maintenance_worker is mw else None)
@@ -1033,9 +1051,14 @@ class MainWindow(QMainWindow):
     # Tools: Delete Empty Folders
     # ------------------------------------------------------------------
     def _on_tool_clicked(self, item: QListWidgetItem):
-        if item is self.item_empty_dirs and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+        if not item.flags() & Qt.ItemFlag.ItemIsEnabled:
+            return
+        if item is self.item_empty_dirs:
             self._select_mode_row(self.current_mode)
             self._find_empty_folders()
+        elif item is self.item_full_scan:
+            self._select_mode_row(self.current_mode)
+            self._start_full_scan()
 
     def _show_indeterminate_progress(self, title: str):
         self.stage_widget.setVisible(True)
@@ -1139,12 +1162,31 @@ class MainWindow(QMainWindow):
             )
             return
 
-        excluded_paths = self.folder_panel.get_excluded_paths()
+        self._full_scan_running = False
+        total_stages = 3 if self.current_mode == ScanMode.EXACT else 4
+        self._prepare_scan_ui(total_stages, display_total_stages=total_stages + 1)
+
+        self.worker = ScanWorker(
+            scan_paths=scan_paths,
+            excluded_paths=self.folder_panel.get_excluded_paths(),
+            mode=self.current_mode,
+            similarity_threshold=self._similarity_threshold()
+        )
+        self.worker.progress_stage.connect(self._on_stage_progress)
+        self.worker.folder_counts_ready.connect(self.folder_panel.set_folder_counts)
+        self.worker.scan_finished.connect(self._on_scan_finished)
+        self.worker.scan_error.connect(self._on_scan_error)
+        self.worker.finished.connect(self._finalize_scan_ui)
+        self.worker.start()
+
+    def _similarity_threshold(self) -> float:
         # The slider works in whole percents: a pair counts as "X%" when its similarity rounds to X.
         # Without this half-step, 100% demanded a bit-exact 1.0 and missed visually identical
         # re-encodes (JPG vs PNG of the same photo score 99.5-99.95%, shown as "100.0%").
-        threshold = (self.slider_sim.value() - 0.5) / 100.0
+        return (self.slider_sim.value() - 0.5) / 100.0
 
+    def _prepare_scan_ui(self, total_stages: int, display_total_stages: int):
+        """Lock the controls, clear old results and show an empty progress area for a new scan."""
         self._set_scanning_state(True)
         self.folder_panel.reset_folder_counts()
         self.results_widget.clear()
@@ -1154,8 +1196,7 @@ class MainWindow(QMainWindow):
         self._is_scan_mounting = False
         reset_scan_error_count()
         self._stage_rate_tracker.reset()
-        self.total_stages = 3 if self.current_mode == ScanMode.EXACT else 4
-        display_total_stages = self.total_stages + 1
+        self.total_stages = total_stages
         self.stage_widget.setVisible(True)
         self.progress_current.setRange(0, 0)
         self.lbl_pct_current.setText("...")
@@ -1164,18 +1205,66 @@ class MainWindow(QMainWindow):
         self.lbl_pct_all.setText("0%")
         self.lbl_status.setText(f"Stage 1/{display_total_stages}: Scanning folders...")
 
-        self.worker = ScanWorker(
+    # ------------------------------------------------------------------
+    # Tools: Full Scan (fills the cache of all three modes in one run)
+    # ------------------------------------------------------------------
+    def _start_full_scan(self):
+        if self._has_running_operation() or self._is_busy:
+            return
+        scan_paths = self.folder_panel.get_scan_paths()
+        if not scan_paths:
+            return
+        self._full_scan_running = True
+        self._full_scan_started = time.monotonic()
+        # No "Loading results" stage: the run ends with a summary, not a results list
+        total = FullScanWorker.TOTAL_STAGES
+        self._prepare_scan_ui(total, display_total_stages=total)
+
+        self.worker = FullScanWorker(
             scan_paths=scan_paths,
-            excluded_paths=excluded_paths,
-            mode=self.current_mode,
-            similarity_threshold=threshold
+            excluded_paths=self.folder_panel.get_excluded_paths(),
+            similarity_threshold=self._similarity_threshold(),
         )
         self.worker.progress_stage.connect(self._on_stage_progress)
         self.worker.folder_counts_ready.connect(self.folder_panel.set_folder_counts)
-        self.worker.scan_finished.connect(self._on_scan_finished)
+        self.worker.full_scan_finished.connect(self._on_full_scan_finished)
         self.worker.scan_error.connect(self._on_scan_error)
         self.worker.finished.connect(self._finalize_scan_ui)
         self.worker.start()
+
+    @staticmethod
+    def _format_duration(seconds: float) -> str:
+        minutes = int(round(seconds / 60.0))
+        if minutes < 1:
+            return "less than a minute"
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours}h {minutes:02d}min" if hours else f"{minutes} min"
+
+    @Slot(object)
+    def _on_full_scan_finished(self, summary: dict):
+        self._was_cancelled = False
+        scan_worker = self.worker
+        self._set_scanning_state(False)
+        self._start_maintenance_worker(scan_worker)
+
+        self.progress_current.setRange(0, 100)
+        self.progress_current.setValue(100)
+        self.lbl_pct_current.setText("100%")
+        self.progress_all.setRange(0, 100)
+        self.progress_all.setValue(100)
+        self.lbl_pct_all.setText("100%")
+        self.stage_widget.setVisible(True)
+
+        def _count(mode: ScanMode, noun: str) -> str:
+            n = summary.get(mode, {}).get("files", 0)
+            return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+        elapsed = self._format_duration(time.monotonic() - self._full_scan_started)
+        self.lbl_status.setText(
+            f"Full Scan completed in {elapsed}: {_count(ScanMode.EXACT, 'file')}, "
+            f"{_count(ScanMode.IMAGES, 'image')} and {_count(ScanMode.VIDEOS, 'video')} are in the cache. "
+            f"Pick a mode and press Scan to see the duplicates.{self._format_scan_error_suffix()}"
+        )
 
     def _stop_scan(self):
         if self.worker and self.worker.isRunning():
@@ -1254,7 +1343,11 @@ class MainWindow(QMainWindow):
         self.total_stages = total_stages
 
         # Include the final results assembly stage for full consistency with the All Stages bar
-        display_total_stages = total_stages + 1 if total_stages > 0 else total_stages
+        # (the Full Scan has none: it ends with a summary)
+        display_total_stages = total_stages + 1 if total_stages > 0 and not self._full_scan_running else total_stages
+        if self._full_scan_running:
+            # The sidebar highlight follows the mode the Full Scan is running
+            self._select_mode_row(FullScanWorker.mode_for_stage(stage_num))
         rate = self._stage_rate_tracker.update(
             stage_num, msg, current, read_bytes=self._read_meter.total_read_bytes()
         )
@@ -1341,6 +1434,8 @@ class MainWindow(QMainWindow):
             ScanMode.IMAGES: "image",
             ScanMode.VIDEOS: "video",
         }.get(self.current_mode, "file")
+        if self._full_scan_running:
+            noun = "file"
         err_word = "error" if err_count == 1 else "errors"
         return f" ({err_count:,} {noun} {err_word} — check logs/error.log)"
 
@@ -1367,8 +1462,12 @@ class MainWindow(QMainWindow):
         self._set_scanning_state(False)
         if getattr(self, "_was_cancelled", False):
             self.stage_widget.setVisible(False)
-            self.lbl_status.setText(f"Scan cancelled by user.{self._format_scan_error_suffix()}")
+            what = "Full Scan" if self._full_scan_running else "Scan"
+            self.lbl_status.setText(f"{what} cancelled by user.{self._format_scan_error_suffix()}")
             self._was_cancelled = False
+        if self._full_scan_running:
+            self._select_mode_row(self.current_mode)  # back to the mode the user had picked
+        self._full_scan_running = False
 
     @staticmethod
     def _safe_total_size(paths: List[Path]) -> int:

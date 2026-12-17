@@ -13,7 +13,7 @@ from PySide6.QtCore import QThread, Signal
 
 from dupeclean.core.models import FileRecord, ScanPath, ScanMode, DuplicateGroup, format_size
 from dupeclean.core.error_logger import reset_scan_error_count
-from dupeclean.core.scanner import crawl_directories, reset_drive_caches
+from dupeclean.core.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, crawl_directories, reset_drive_caches
 from dupeclean.core.hasher_exact import find_exact_duplicates
 from dupeclean.core.hasher_image import extract_image_embeddings
 from dupeclean.core.hasher_video import extract_video_embeddings
@@ -53,33 +53,66 @@ class ScanWorker(QThread):
             total_stages = 3 if self.mode == ScanMode.EXACT else 4
             cache = CacheManager()
 
-            # In Stage 1 (discovery), total is 0 to keep the animation smooth without redundant ETA
-            self.progress_stage.emit("Scanning folders...", 0, 0, 1, total_stages)
-
-            # 1. Recursive file crawling on disk (Discovery Mode - Stage 1)
-            def _crawl_cb(msg: str, count: int, tot: int):
-                self.progress_stage.emit(msg, count, 0, 1, total_stages)
-
-            folder_counts = {}
-            records = crawl_directories(
-                scan_paths=self.scan_paths,
-                excluded_paths=self.excluded_paths,
-                mode=self.mode,
-                progress_callback=_crawl_cb,
-                stop_check=self.isInterruptionRequested,
-                folder_counts_out=folder_counts,
-            )
-
-            if self.isInterruptionRequested():
+            records = self._crawl(self.mode, total_stages, cache)
+            if records is None:
                 return
-
-            self.last_scanned_records = records
-            self.folder_counts_ready.emit(folder_counts)
-
             if not records:
                 self.scan_finished.emit([])
                 return
 
+            # 2. Execution according to Selected Mode with Persistent Cache and Stages
+            def _emit(msg: str, curr: int, tot: int, stage: int):
+                self.progress_stage.emit(msg, curr, tot, stage, total_stages)
+
+            if self.mode == ScanMode.EXACT:
+                groups = self._run_exact(records, cache, _emit)
+            elif self.mode == ScanMode.IMAGES:
+                groups = self._run_images(records, cache, _emit)
+            else:
+                groups = self._run_videos(records, cache, _emit)
+
+            if not self.isInterruptionRequested():
+                groups = filter_reference_groups(groups)
+                self.scan_finished.emit(groups)
+
+        except Exception as e:
+            self._report_crash(e, locals().get("records"))
+
+    def _report_crash(self, e: Exception, records: Optional[List[FileRecord]]) -> None:
+        try:
+            from dupeclean.core.crash_logger import log_critical_crash
+            ctx = {
+                "Scan Mode": getattr(self.mode, "name", str(self.mode)),
+                "Files Count": f"{len(records):,}" if records else "0",
+            }
+            log_critical_crash(e, context=ctx)
+        except Exception:
+            pass
+        self.scan_error.emit(f"Error during scan: {str(e)}")
+
+    def _crawl(self, mode: ScanMode, total_stages: int, cache: CacheManager) -> Optional[List[FileRecord]]:
+        """Stage 1: list the folders (no file contents are read). None when stopped."""
+        # In Stage 1 (discovery), total is 0 to keep the animation smooth without redundant ETA
+        self.progress_stage.emit("Scanning folders...", 0, 0, 1, total_stages)
+
+        def _crawl_cb(msg: str, count: int, tot: int):
+            self.progress_stage.emit(msg, count, 0, 1, total_stages)
+
+        folder_counts = {}
+        records = crawl_directories(
+            scan_paths=self.scan_paths,
+            excluded_paths=self.excluded_paths,
+            mode=mode,
+            progress_callback=_crawl_cb,
+            stop_check=self.isInterruptionRequested,
+            folder_counts_out=folder_counts,
+        )
+        if self.isInterruptionRequested():
+            return None
+
+        self.last_scanned_records = records
+        self.folder_counts_ready.emit(folder_counts)
+        if records:
             cache.save_folder_counts(self.scan_paths, len(records))
             total_bytes = sum(r.size for r in records)
             self.progress_stage.emit(
@@ -89,105 +122,207 @@ class ScanWorker(QThread):
                 1,
                 total_stages,
             )
+        return records
 
-            # 2. Execution according to Selected Mode with Persistent Cache and Stages
-            groups: List[DuplicateGroup] = []
+    def _run_exact(self, records: List[FileRecord], cache: CacheManager, emit) -> List[DuplicateGroup]:
+        """Stages 2-3 of Duplicate Files; emit(msg, curr, tot, stage) gets stage 2 or 3."""
+        def _exact_cb(msg: str, curr: int, tot: int, st_num: int = 2):
+            emit(msg, curr, tot, st_num)
 
-            if self.mode == ScanMode.EXACT:
-                def _exact_cb(msg: str, curr: int, tot: int, st_num: int = 2):
-                    self.progress_stage.emit(msg, curr, tot, st_num, 3)
+        return find_exact_duplicates(
+            records=records,
+            progress_callback=_exact_cb,
+            stop_check=self.isInterruptionRequested,
+            cache_manager=cache
+        )
 
-                groups = find_exact_duplicates(
-                    records=records,
-                    progress_callback=_exact_cb,
-                    stop_check=self.isInterruptionRequested,
-                    cache_manager=cache
-                )
+    def _run_images(
+        self, records: List[FileRecord], cache: CacheManager, emit, group: bool = True
+    ) -> List[DuplicateGroup]:
+        """Stages 2-4 of Similar Images; emit(msg, curr, tot, stage) gets stage 2, 3 or 4."""
+        from dupeclean.core.hardware import get_optimal_gpu_budgets
+        budgets = get_optimal_gpu_budgets()
+        img_batch = budgets.get("image_batch_size", 256)
 
-            elif self.mode == ScanMode.IMAGES:
-                from dupeclean.core.hardware import get_optimal_gpu_budgets
-                budgets = get_optimal_gpu_budgets()
-                img_batch = budgets.get("image_batch_size", 256)
+        def _image_cb(msg: str, curr: int, tot: int):
+            emit(msg, curr, tot, 2 if "cache" in msg.lower() else 3)
 
-                def _image_cb(msg: str, curr: int, tot: int):
-                    st_num = 2 if "cache" in msg.lower() else 3
-                    self.progress_stage.emit(msg, curr, tot, st_num, 4)
+        groups: List[DuplicateGroup] = []
+        valid_records, embeddings = extract_image_embeddings(
+            records=records,
+            batch_size=img_batch,
+            progress_callback=_image_cb,
+            stop_check=self.isInterruptionRequested,
+            cache_manager=cache
+        )
+        if group and not self.isInterruptionRequested() and valid_records:
+            def _cluster_img_cb(msg: str, curr: int, tot: int):
+                emit(msg, curr, tot, 4)
 
-                valid_records, embeddings = extract_image_embeddings(
-                    records=records,
-                    batch_size=img_batch,
-                    progress_callback=_image_cb,
-                    stop_check=self.isInterruptionRequested,
-                    cache_manager=cache
-                )
-                if not self.isInterruptionRequested() and valid_records:
-                    def _cluster_img_cb(msg: str, curr: int, tot: int):
-                        self.progress_stage.emit(msg, curr, tot, 4, 4)
+            groups = cluster_by_similarity(
+                records=valid_records,
+                embeddings=embeddings,
+                similarity_threshold=self.similarity_threshold,
+                mode=ScanMode.IMAGES,
+                stop_check=self.isInterruptionRequested,
+                progress_callback=_cluster_img_cb
+            )
+            groups = verify_identical_groups(
+                groups,
+                progress_callback=_cluster_img_cb,
+                stop_check=self.isInterruptionRequested,
+                # 100% means "the same picture": keep only pixel-identical files
+                identical_only=self.similarity_threshold >= IDENTICAL_ONLY_THRESHOLD - 1e-9,
+                cache_manager=cache,
+            )
+            emit("Grouping complete.", len(valid_records), len(valid_records), 4)
+        del embeddings
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return groups
 
-                    groups = cluster_by_similarity(
-                        records=valid_records,
-                        embeddings=embeddings,
-                        similarity_threshold=self.similarity_threshold,
-                        mode=ScanMode.IMAGES,
-                        stop_check=self.isInterruptionRequested,
-                        progress_callback=_cluster_img_cb
+    def _run_videos(
+        self, records: List[FileRecord], cache: CacheManager, emit, group: bool = True
+    ) -> List[DuplicateGroup]:
+        """Stages 2-4 of Similar Videos; emit(msg, curr, tot, stage) gets stage 2, 3 or 4."""
+        def _video_cb(msg: str, curr: int, tot: int):
+            emit(msg, curr, tot, 2 if "cache" in msg.lower() else 3)
+
+        groups: List[DuplicateGroup] = []
+        valid_records, embeddings = extract_video_embeddings(
+            records=records,
+            progress_callback=_video_cb,
+            stop_check=self.isInterruptionRequested,
+            cache_manager=cache
+        )
+        if group and not self.isInterruptionRequested() and valid_records:
+            def _cluster_vid_cb(msg: str, curr: int, tot: int):
+                emit(msg, curr, tot, 4)
+
+            groups = cluster_by_similarity(
+                records=valid_records,
+                embeddings=embeddings,
+                similarity_threshold=self.similarity_threshold,
+                mode=ScanMode.VIDEOS,
+                stop_check=self.isInterruptionRequested,
+                progress_callback=_cluster_vid_cb
+            )
+            emit("Grouping complete.", len(valid_records), len(valid_records), 4)
+        del embeddings
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return groups
+
+
+class FullScanWorker(ScanWorker):
+    """
+    Full Scan: run Duplicate Files, Similar Images and Similar Videos one after another to fill the
+    cache of all three modes, so the next scan in any mode is answered from the cache.
+
+    The folders are listed once (the Duplicate Files listing holds every image and video too) instead of
+    three times. Similar Images also groups and pixel-verifies at the current slider value, which caches
+    the thumbnails a later Similar Images scan at that value would otherwise read from disk. Similar Videos
+    stops after analyzing the videos: grouping them reads nothing and only takes time.
+    """
+
+    # Stage plan shown to the user: Scanning folders, then 2 + 3 + 2 stages for the three modes
+    MODE_STAGES = (
+        (ScanMode.EXACT, "Duplicate Files", {2: 2, 3: 3}),
+        (ScanMode.IMAGES, "Similar Images", {2: 4, 3: 5, 4: 6}),
+        (ScanMode.VIDEOS, "Similar Videos", {2: 7, 3: 8, 4: 8}),
+    )
+    TOTAL_STAGES = 8
+
+    @classmethod
+    def mode_for_stage(cls, stage: int) -> ScanMode:
+        """The mode running at a given stage (stage 1, listing the folders, belongs to Duplicate Files)."""
+        for mode, _, stage_map in cls.MODE_STAGES:
+            if stage <= max(stage_map.values()):
+                return mode
+        return cls.MODE_STAGES[-1][0]
+
+    full_scan_finished = Signal(object)  # {ScanMode: {"files": int, "groups": int}} (enum keys: not a QVariantMap)
+
+    def __init__(self, scan_paths: List[ScanPath], excluded_paths: List[Path], similarity_threshold: float, parent=None):
+        super().__init__(scan_paths, excluded_paths, ScanMode.EXACT, similarity_threshold, parent=parent)
+        # (mode, records) of every mode that finished, for the post-scan cache pruning
+        self.records_by_mode: List[Tuple[ScanMode, List[FileRecord]]] = []
+
+    def run(self):
+        with _KeepSystemAwake():
+            self._run_all()
+
+    def _run_all(self):
+        try:
+            reset_scan_error_count()
+            reset_drive_caches()
+            cache = CacheManager()
+            all_records = self._crawl(ScanMode.EXACT, self.TOTAL_STAGES, cache)
+            if all_records is None:
+                return
+
+            summary = {}
+            for mode, label, stage_map in self.MODE_STAGES:
+                if self.isInterruptionRequested():
+                    return
+                self.mode = mode
+                if mode == ScanMode.EXACT:
+                    records = all_records
+                else:
+                    exts = IMAGE_EXTENSIONS if mode == ScanMode.IMAGES else VIDEO_EXTENSIONS
+                    records = [r for r in all_records if r.ext in exts]
+
+                def _emit(msg: str, curr: int, tot: int, stage: int, label=label, stage_map=stage_map):
+                    self.progress_stage.emit(
+                        f"{label} - {msg}", curr, tot, stage_map.get(stage, stage), self.TOTAL_STAGES
                     )
-                    groups = verify_identical_groups(
-                        groups,
-                        progress_callback=_cluster_img_cb,
-                        stop_check=self.isInterruptionRequested,
-                        # 100% means "the same picture": keep only pixel-identical files
-                        identical_only=self.similarity_threshold >= IDENTICAL_ONLY_THRESHOLD - 1e-9,
-                        cache_manager=cache,
-                    )
-                    self.progress_stage.emit("Grouping complete.", len(valid_records), len(valid_records), 4, 4)
-                del embeddings
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
 
-            elif self.mode == ScanMode.VIDEOS:
-                def _video_cb(msg: str, curr: int, tot: int):
-                    st_num = 2 if "cache" in msg.lower() else 3
-                    self.progress_stage.emit(msg, curr, tot, st_num, 4)
-
-                valid_records, embeddings = extract_video_embeddings(
-                    records=records,
-                    progress_callback=_video_cb,
-                    stop_check=self.isInterruptionRequested,
-                    cache_manager=cache
-                )
-                if not self.isInterruptionRequested() and valid_records:
-                    def _cluster_vid_cb(msg: str, curr: int, tot: int):
-                        self.progress_stage.emit(msg, curr, tot, 4, 4)
-
-                    groups = cluster_by_similarity(
-                        records=valid_records,
-                        embeddings=embeddings,
-                        similarity_threshold=self.similarity_threshold,
-                        mode=ScanMode.VIDEOS,
-                        stop_check=self.isInterruptionRequested,
-                        progress_callback=_cluster_vid_cb
-                    )
-                    self.progress_stage.emit("Grouping complete.", len(valid_records), len(valid_records), 4, 4)
-                del embeddings
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-
-            if not self.isInterruptionRequested():
-                groups = filter_reference_groups(groups)
-                self.scan_finished.emit(groups)
-
-        except Exception as e:
-            try:
-                from dupeclean.core.crash_logger import log_critical_crash
-                ctx = {
-                    "Scan Mode": getattr(self.mode, "name", str(self.mode)),
-                    "Files Count": f"{len(records):,}" if "records" in locals() and records else "0"
+                groups: List[DuplicateGroup] = []
+                if records:
+                    if mode == ScanMode.EXACT:
+                        groups = self._run_exact(records, cache, _emit)
+                    elif mode == ScanMode.IMAGES:
+                        groups = self._run_images(records, cache, _emit)
+                    else:
+                        groups = self._run_videos(records, cache, _emit, group=False)
+                if self.isInterruptionRequested():
+                    return
+                self.records_by_mode.append((mode, records))
+                summary[mode] = {
+                    "files": len(records),
+                    "groups": len(filter_reference_groups(groups)) if groups else 0,
                 }
-                log_critical_crash(e, context=ctx)
-            except Exception:
-                pass
-            self.scan_error.emit(f"Error during scan: {str(e)}")
+                del groups
+
+            self.full_scan_finished.emit(summary)
+        except Exception as e:
+            self._report_crash(e, locals().get("all_records"))
+
+
+class _KeepSystemAwake:
+    """Keep Windows from sleeping (the screen may still turn off) while an unattended scan runs."""
+
+    _ES_CONTINUOUS = 0x80000000
+    _ES_SYSTEM_REQUIRED = 0x00000001
+
+    def __enter__(self):
+        self._set(self._ES_CONTINUOUS | self._ES_SYSTEM_REQUIRED)
+        return self
+
+    def __exit__(self, *exc):
+        self._set(self._ES_CONTINUOUS)
+        return False
+
+    @staticmethod
+    def _set(flags: int) -> None:
+        # The request belongs to the calling thread, so enter and exit must run on the same thread
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(flags))
+        except Exception:
+            pass
 
 
 def _win_extended_path(path: Path) -> str:
@@ -300,28 +435,29 @@ class CacheMaintenanceWorker(QThread):
         self,
         scan_paths: List[ScanPath],
         excluded_paths: List[Path],
-        records: List[FileRecord],
-        mode: ScanMode,
+        records_by_mode: List[Tuple[ScanMode, List[FileRecord]]],
         parent=None,
     ):
         super().__init__(parent)
         self.scan_paths = scan_paths
         self.excluded_paths = excluded_paths
-        self.records = records
-        self.mode = mode
+        self.records_by_mode = records_by_mode
 
     def run(self):
         try:
             if self.isInterruptionRequested():
                 return
             cache = CacheManager()
-            cache.prune_scanned_roots(
-                self.scan_paths,
-                self.excluded_paths,
-                self.records,
-                self.mode,
-                stop_check=self.isInterruptionRequested,
-            )
+            for mode, records in self.records_by_mode:
+                if self.isInterruptionRequested():
+                    return
+                cache.prune_scanned_roots(
+                    self.scan_paths,
+                    self.excluded_paths,
+                    records,
+                    mode,
+                    stop_check=self.isInterruptionRequested,
+                )
             if not self.isInterruptionRequested():
                 cache.checkpoint()
         except Exception:

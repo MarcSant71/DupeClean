@@ -665,6 +665,15 @@ class HelpDialog(QDialog):
         </div>
 
         <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">🔄 Full Scan (Tool)</h3>
+            <ul>
+                <li><b>What it does:</b> With one click, runs <b>Duplicate Files</b>, <b>Similar Images</b> and <b>Similar Videos</b> one after another on the <b>Folders to Scan</b>, saving every result in the cache. It can take hours on large folders, so it's a good thing to leave running (overnight, for example): afterwards, a scan in any mode reads only the files that are new or changed.</li>
+                <li><b>Fewer disk reads:</b> The folders are listed once for all three modes. Similar Images also checks identical photos at the current <b>Similarity Threshold</b>, so a later Similar Images scan at that value reads nothing from disk.</li>
+                <li><b>Unattended:</b> Your PC won't go to sleep while it runs (the screen can still turn off). It ends with a summary and the time it took; pick a mode and press <b>Scan</b> to see the duplicates. <b>Stop</b> keeps everything analyzed so far in the cache.</li>
+            </ul>
+        </div>
+
+        <div class="card">
             <h3 style="margin-top:0px; color:#38bdf8;">🧹 Delete Empty Folders (Tool)</h3>
             <ul>
                 <li><b>What it does:</b> Finds every folder inside the <b>Folders to Scan</b> that holds no files (only, at most, other empty folders), lists them and deletes them after you confirm.</li>
