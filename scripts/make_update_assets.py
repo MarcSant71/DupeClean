@@ -197,6 +197,7 @@ def write_manifest() -> None:
         "full_asset": FULL_7Z.name,
         "full_size": FULL_7Z.stat().st_size if FULL_7Z.is_file() else 0,
         "lite_asset": LITE_ZIP.name,
+        "lite_sha256": sha256_of(LITE_ZIP) if LITE_ZIP.is_file() else "",
         "lite_size": LITE_ZIP.stat().st_size if LITE_ZIP.is_file() else 0,
         "components_tag": catalog["tag"],
         "packs": catalog["packs"],

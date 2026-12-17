@@ -233,7 +233,7 @@ def main():
     if components.is_frozen():
         components.apply_pending()
         gpu_upgrade = None
-        missing = components.installed_pack() is None
+        missing = components.needs_install()
         if not missing:
             gpu_upgrade = components.gpu_upgrade_offer()  # CPU pack installed, RTX GPU found since then
         if missing or gpu_upgrade:

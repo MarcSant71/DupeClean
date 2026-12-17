@@ -74,6 +74,21 @@ def installed_pack(base: Optional[Path] = None) -> Optional[Dict[str, str]]:
         return {"flavor": "", "id": ""}  # a torch folder without pack.json (older build): present, unknown
 
 
+def needs_install(base: Optional[Path] = None) -> bool:
+    """True when lib/torch is missing or its pack id doesn't match the bundled components catalog."""
+    pack = installed_pack(base)
+    if pack is None:
+        return True
+    catalog = load_catalog(base)
+    packs = (catalog or {}).get("packs") or {}
+    if not packs:
+        return False
+    entry = packs.get(pack.get("flavor", ""))
+    if not entry:
+        return True
+    return pack.get("id") != entry.get("id")
+
+
 def load_catalog(base: Optional[Path] = None) -> Optional[dict]:
     try:
         return json.loads((lib_dir(base) / CATALOG).read_text(encoding="utf-8"))

@@ -157,11 +157,17 @@ class UpdateController(QObject):
         else:
             if not updater.is_frozen():
                 reason = "You're running DupeClean from source: update it with git pull."
-            elif info.runtime_id and updater.installed_runtime_id() and info.runtime_id != updater.installed_runtime_id():
-                full = f" (about {format_size(info.full_size)})" if info.full_size else ""
-                reason = f"This version needs the full package{full}, downloaded from the release page."
             else:
-                reason = "This update has to be downloaded from the release page."
+                if info.lite_size:
+                    pkg = f" (lite ~{format_size(info.lite_size)}, or full ~{format_size(info.full_size)})" if info.full_size else f" (about {format_size(info.lite_size)})"
+                elif info.full_size:
+                    pkg = f" (about {format_size(info.full_size)})"
+                else:
+                    pkg = ""
+                reason = (
+                    f"Download the new version from the release page{pkg}. "
+                    "Extract it into a new folder and copy your <b>data</b> folder into it to keep your cache and saved folders."
+                )
             box.setText(f"{head}<p>{reason}</p>{link}")
             btn_go = box.addButton("Open download page", QMessageBox.ButtonRole.AcceptRole)
         btn_later = box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
@@ -207,8 +213,12 @@ class UpdateController(QObject):
         try:
             from pathlib import Path
 
-            new_exe = updater.install_update(Path(exe_path))
-            updater.restart_into(new_exe)
+            target = Path(exe_path)
+            if target.is_dir():
+                updater.install_runtime_update(target)
+            else:
+                new_exe = updater.install_update(target)
+                updater.restart_into(new_exe)
         except Exception as e:
             self._set_busy(False)
             self._set_status("Update failed.")
