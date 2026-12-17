@@ -26,6 +26,8 @@ from dupeclean.ui.splash import SplashScreen
 class HardwareInitWorker(QThread):
     """Validate hardware, initialize PyTorch, and adapt the database schema without freezing the Splash Screen animation."""
     progress_update = Signal(int, str)
+    # Real progress of a cache database upgrade, 0..100; -1 once it is over
+    upgrade_progress = Signal(int)
     finished_init = Signal(bool, str, dict, object)
 
     def run(self):
@@ -48,9 +50,20 @@ class HardwareInitWorker(QThread):
             from dupeclean.core.cache import CacheManager
             from dupeclean.core.db_schema import FutureSchemaError
             try:
-                cache = CacheManager(
-                    status_callback=lambda msg: self.progress_update.emit(82, msg)
-                )
+                upgraded = []
+
+                def _on_upgrade(fraction: float) -> None:
+                    upgraded.append(True)
+                    self.upgrade_progress.emit(int(fraction * 100))
+
+                try:
+                    cache = CacheManager(
+                        status_callback=lambda msg: self.progress_update.emit(82, msg),
+                        upgrade_progress_callback=_on_upgrade,
+                    )
+                finally:
+                    if upgraded:
+                        self.upgrade_progress.emit(-1)
                 db_outcome = ("ok", cache.schema_result)
             except FutureSchemaError as fse:
                 db_outcome = ("future", fse)
@@ -126,6 +139,15 @@ def main():
     # 2. Hardware Gatekeeper: Background validation without freezing the event loop
     worker = HardwareInitWorker()
     worker.progress_update.connect(splash.set_target_progress)
+
+    def on_upgrade_progress(pct: int) -> None:
+        # A schema upgrade can read GBs: show its real percentage, then resume the normal animation
+        if pct < 0:
+            splash.resume_animation(85, "Warming up...")
+        else:
+            splash.set_exact_progress(pct, f"Upgrading database... {pct}%")
+
+    worker.upgrade_progress.connect(on_upgrade_progress)
     main_window_holder = []
 
     def on_hardware_ready(is_compatible, error_msg, gpu_info, db_outcome):

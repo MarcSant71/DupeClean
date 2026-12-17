@@ -390,9 +390,12 @@ class CacheManager:
         self,
         db_path: Optional[Path] = None,
         status_callback: Optional[Callable[[str], None]] = None,
+        upgrade_progress_callback: Optional[Callable[[float], None]] = None,
     ):
         self.db_path = db_path or get_default_cache_db_path()
-        self.schema_result: SchemaInitResult = self._init_db(status_callback=status_callback)
+        self.schema_result: SchemaInitResult = self._init_db(
+            status_callback=status_callback, upgrade_progress_callback=upgrade_progress_callback
+        )
 
     def _open_configured_connection(self) -> sqlite3.Connection:
         """Open and configure a SQLite WAL connection with high-throughput pragmas."""
@@ -498,9 +501,15 @@ class CacheManager:
             session_context=_session,
         )
 
-    def _init_db(self, status_callback: Optional[Callable[[str], None]] = None) -> SchemaInitResult:
+    def _init_db(
+        self,
+        status_callback: Optional[Callable[[str], None]] = None,
+        upgrade_progress_callback: Optional[Callable[[float], None]] = None,
+    ) -> SchemaInitResult:
         """Validate and adapt the database.sqlite schema to the current version via db_schema."""
-        return ensure_database_schema(self.db_path, progress_callback=status_callback)
+        return ensure_database_schema(
+            self.db_path, progress_callback=status_callback, fraction_callback=upgrade_progress_callback
+        )
 
     # -------------------------------------------------------------------------
     # 0. Application Settings and State Management (app_settings)

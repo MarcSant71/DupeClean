@@ -4,6 +4,7 @@ Every release, newest first. The release page on GitHub shows only the latest ch
 
 ### What's New in v2.1.2
 - The update prompt is shorter: it shows only the new version, the one you have and the download size. **See what's new** opens the full release notes.
+- **Faster cache upgrades.** When an update changes the cache format, DupeClean now reads only the parts it changes instead of checking the whole cache first: on a 20 GB cache it reads about 4 GB instead of 36 GB. The startup screen shows the real percentage of the upgrade instead of a bar that filled up and stopped.
 
 ### What's New in v2.1.1
 - **Similar Videos finds copies of the same video in another format.** A video and its copy re-encoded in another codec (for example HEVC and H.264) with different timestamps (as video converters often write) could compare at only 30-85% and were never grouped at 95% or 98%. DupeClean now compares exactly the same moments of both copies, so these copies score 98-100%.

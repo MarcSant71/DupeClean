@@ -6,7 +6,8 @@ when incompatible/corrupted (preserving user settings).
 """
 
 import sqlite3
-from contextlib import suppress
+import threading
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -317,6 +318,95 @@ MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     7: _migrate_7_to_8,
 }
 
+# Tables each migration rewrites (DELETE/DROP read every page of the table): the upgrade's I/O, used to
+# report its real progress. Migrations that only touch the schema (columns, indexes) read almost nothing.
+MIGRATION_REWRITTEN_TABLES: Dict[int, Tuple[str, ...]] = {
+    0: ("cache_images", "cache_videos"),
+    1: ("cache_images",),
+    2: ("cache_videos",),
+    3: ("cache_images", "cache_videos"),
+    4: ("cache_videos",),
+    5: ("cache_videos",),
+    7: ("cache_videos",),
+}
+
+_PROGRESS_POLL_S = 0.2
+
+
+def _estimate_table_bytes(conn: sqlite3.Connection, table: str) -> int:
+    """
+    Bytes a full rewrite of `table` reads, estimated without scanning it: row count (SQLite counts through
+    the smallest index) x average row size of a 64-row sample. Measured on a 500k-row cache_videos:
+    3.88 GB estimated, 3.87 GB read by the DELETE.
+    """
+    try:
+        rows = int(conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0])
+        if rows <= 0:
+            return 0
+        sample = conn.execute(f"SELECT * FROM {table} LIMIT 64;").fetchall()
+        sizes = [
+            sum(len(v) if isinstance(v, (bytes, str)) else 8 for v in row) + 16 for row in sample
+        ]
+        return rows * (sum(sizes) // max(1, len(sizes)))
+    except sqlite3.Error:
+        return 0
+
+
+def _estimate_upgrade_bytes(conn: sqlite3.Connection, from_version: int) -> int:
+    tables: Set[str] = set()
+    for ver in range(from_version, CURRENT_SCHEMA_VERSION):
+        tables.update(MIGRATION_REWRITTEN_TABLES.get(ver, ()))
+    existing = {
+        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+    }
+    return sum(_estimate_table_bytes(conn, t) for t in sorted(tables & existing))
+
+
+class _UpgradeProgress:
+    """
+    Reports an upgrade's real progress: bytes this process has read since it started over the estimated
+    bytes of the upgrade (Windows I/O accounting, see io_stats). A thread samples it because a DELETE of a
+    whole table is a single SQLite instruction: no progress handler runs while it works.
+    """
+
+    def __init__(self, callback: Callable[[float], None], expected_bytes: int):
+        from dupeclean.core.io_stats import ProcessReadMeter
+
+        self._callback = callback
+        self._expected = max(1, expected_bytes)
+        self._meter = ProcessReadMeter()
+        self._start = self._meter.total_read_bytes()
+        self._stop = threading.Event()
+        self._last_pct = -1
+        self._thread: Optional[threading.Thread] = None
+
+    def _emit(self, fraction: float) -> None:
+        pct = int(fraction * 100)
+        if pct != self._last_pct:
+            self._last_pct = pct
+            with suppress(Exception):
+                self._callback(fraction)
+
+    def _run(self) -> None:
+        while not self._stop.wait(_PROGRESS_POLL_S):
+            now = self._meter.total_read_bytes()
+            if now is None or self._start is None:
+                return
+            self._emit(min(0.99, (now - self._start) / self._expected))
+
+    def __enter__(self) -> "_UpgradeProgress":
+        self._emit(0.0)
+        if self._start is not None:
+            self._thread = threading.Thread(target=self._run, name="DbUpgradeProgress", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        self._emit(1.0)
+
 
 def _rescue_app_settings(db_path: Path) -> List[Tuple[str, str]]:
     """Attempt to rescue user preferences in app_settings before recreating the database."""
@@ -411,11 +501,13 @@ def reset_database_preserving_settings(db_path: Path, reason: str = "reset") -> 
 def ensure_database_schema(
     db_path: Path,
     progress_callback: Optional[Callable[[str], None]] = None,
+    fraction_callback: Optional[Callable[[float], None]] = None,
 ) -> SchemaInitResult:
     """
     Validate at startup whether the .db file matches the current executable schema.
     - If empty/missing: create at the current version.
     - If older compatible version: notify optional progress_callback, migrate, and update user_version silently.
+      fraction_callback (optional, may be called from another thread) gets the upgrade's real progress 0..1.
     - If future version (> CURRENT_SCHEMA_VERSION): raise FutureSchemaError without modifying the file.
     - If corrupted or structurally incompatible: preserve app_settings and recreate cleanly.
     """
@@ -471,20 +563,22 @@ def ensure_database_schema(
                 )
             raise ValueError(f"Schema marked v{known_from_version} failed validation: {detail}")
 
-        # 3. Older version (0 <= db_ver < CURRENT_SCHEMA_VERSION): check integrity and migrate
+        # 3. Older version (0 <= db_ver < CURRENT_SCHEMA_VERSION): migrate.
+        # No whole-file integrity check first: PRAGMA quick_check read 1.2-1.6x the file (32 GB for a
+        # 20 GB cache, minutes on iSCSI) to guard tables the migrations mostly rewrite anyway. A corrupted
+        # page met by a migration raises sqlite3.DatabaseError -> reset below, settings preserved.
         if progress_callback is not None:
             progress_callback("Upgrading database...")
-        qc = conn.execute("PRAGMA quick_check(1);").fetchone()
-        if not qc or qc[0] != "ok":
-            raise sqlite3.DatabaseError(f"Integrity check failed: {qc}")
-
-        ver = known_from_version
-        while ver < CURRENT_SCHEMA_VERSION:
-            migrator = MIGRATIONS.get(ver)
-            if migrator is None:
-                raise ValueError(f"No migration path from schema v{ver} to v{ver + 1}.")
-            migrator(conn)
-            ver += 1
+        expected = _estimate_upgrade_bytes(conn, known_from_version) if fraction_callback else 0
+        tracker = _UpgradeProgress(fraction_callback, expected) if fraction_callback else nullcontext()
+        with tracker:
+            ver = known_from_version
+            while ver < CURRENT_SCHEMA_VERSION:
+                migrator = MIGRATIONS.get(ver)
+                if migrator is None:
+                    raise ValueError(f"No migration path from schema v{ver} to v{ver + 1}.")
+                migrator(conn)
+                ver += 1
 
         tables_ok, indexes_ok, detail = _inspect_schema(conn)
         if not (tables_ok and indexes_ok):
