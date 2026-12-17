@@ -2,6 +2,11 @@ Standalone portable release for Windows x64 featuring NVIDIA RTX GPU acceleratio
 
 > **Which file do I download?** **`…-windows-lite.zip`** (~135 MB, recommended): it downloads the AI components your PC needs on first start. **`…-windows-full.7z`** (~1.5 GB): everything included, for PCs without internet. The other files (`…-update-only.zip`, `update.json`) are used by DupeClean's updater.
 
+### What's New in v2.1.2
+- The update prompt is shorter: it shows only the new version, the one you have and the download size. **See what's new** opens the full release notes.
+- **Faster cache upgrades.** When an update changes the cache format, DupeClean now reads only the parts it changes instead of checking the whole cache first: on a 20 GB cache it reads about 4 GB instead of 36 GB. The startup screen shows the real percentage of the upgrade instead of a bar that filled up and stopped.
+- If you have v2.0.0 or later, update with one click: use the **Update to 2.1.2** button at the top (about 12 MB).
+
 ### What's New in v2.1.1
 - **Similar Videos finds copies of the same video in another format.** A video and its copy re-encoded in another codec (for example HEVC and H.264) with different timestamps (as video converters often write) could compare at only 30-85% and were never grouped at 95% or 98%. DupeClean now compares exactly the same moments of both copies, so these copies score 98-100%.
 - The video preview now shows the same moment for every copy of a video, whatever its format.
