@@ -2,6 +2,10 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.2.3
+- **Reference folders now show only matches with the reference.** When at least one folder is marked as Reference, results list only groups that contain a file from a Reference folder. Duplicates found only among the other folders are no longer mixed in; to find those, scan again without a Reference folder.
+- **Faster scans with a Reference folder.** Duplicate Files no longer reads files whose size or first bytes match nothing in the Reference folder, and Similar Images and Similar Videos compare each file only with the Reference files instead of with every other file. Results are the same, with less disk reading and faster grouping.
+
 ### What's New in v2.2.2
 - **Automatic in-app updates even when runtime libraries change.** Future updates that upgrade Python, Qt, or PyTorch can now download and apply themselves directly inside DupeClean while preserving your `data/` folder.
 - **Safer `lite` component verification.** On startup, DupeClean now verifies that `lib/torch` matches the bundled component catalog and refreshes mismatched packs automatically instead of failing on old libraries.

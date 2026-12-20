@@ -157,13 +157,34 @@ def find_exact_duplicates(
     records: List[FileRecord],
     progress_callback: Optional[Callable[[str, int, int], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
-    cache_manager: Optional[CacheManager] = None
+    cache_manager: Optional[CacheManager] = None,
+    reference_mode: bool = False,
 ) -> List[DuplicateGroup]:
     """
     Identify exact duplicates using multithreaded xxHash64
     with ultra-high-throughput concurrent reading, zero-lock-overhead pipeline,
     asynchronous cache persistence decoupled from I/O, and instant cancellation response.
+
+    reference_mode: a Reference folder is being scanned, so only groups holding a reference file AND
+    a normal file are shown (see filter_reference_groups). Size and partial-hash buckets that lack
+    either kind are then dropped before their files are read, so no byte is read for duplicates
+    that would be hidden anyway.
     """
+    def _wanted(files: List[FileRecord]) -> bool:
+        if len(files) < 2:
+            return False
+        if not reference_mode:
+            return True
+        has_ref = has_other = False
+        for f in files:
+            if f.is_reference:
+                has_ref = True
+            else:
+                has_other = True
+            if has_ref and has_other:
+                return True
+        return False
+
     cache = cache_manager or CacheManager()
     cache_writer = cache.create_batch_writer(
         "exact",
@@ -181,7 +202,8 @@ def find_exact_duplicates(
             by_size[rec.size].append(rec)
 
         # Keep only sizes shared by 2 or more files
-        candidates_by_size = [files for size, files in by_size.items() if len(files) > 1]
+        # (Reference mode: only sizes shared by a reference file and a normal file)
+        candidates_by_size = [files for size, files in by_size.items() if _wanted(files)]
         total_candidates = sum(len(f) for f in candidates_by_size)
 
         if total_candidates == 0 or (stop_check and stop_check()):
@@ -363,7 +385,7 @@ def find_exact_duplicates(
         # -------------------------------------------------------------------------
         # Stage 3: Full parallel streaming hash with continuous buffer (512 KB)
         # -------------------------------------------------------------------------
-        candidates_by_header = [files for key, files in by_header_hash.items() if len(files) > 1]
+        candidates_by_header = [files for key, files in by_header_hash.items() if _wanted(files)]
         total_deep_check = sum(len(f) for f in candidates_by_header)
 
         to_deep_check: List[FileRecord] = []
@@ -492,7 +514,7 @@ def find_exact_duplicates(
         group_id = 1
 
         for (size, h_val), dup_files in by_full_hash.items():
-            if len(dup_files) > 1:
+            if _wanted(dup_files):
                 duplicate_groups.append(DuplicateGroup(
                     group_id=group_id,
                     files=dup_files,

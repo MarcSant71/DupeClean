@@ -72,11 +72,19 @@ class ScanWorker(QThread):
                 groups = self._run_videos(records, cache, _emit)
 
             if not self.isInterruptionRequested():
-                groups = filter_reference_groups(groups)
+                groups = filter_reference_groups(groups, self._reference_mode())
                 self.scan_finished.emit(groups)
 
         except Exception as e:
             self._report_crash(e, locals().get("records"))
+
+    def _reference_mode(self) -> bool:
+        """True when any scanned folder is a Reference folder: only groups with a reference file are shown."""
+        return any(getattr(sp, "is_reference", False) for sp in self.scan_paths)
+
+    def _prune_to_reference(self) -> bool:
+        """Skip reads and comparisons that can only yield groups hidden in reference mode."""
+        return self._reference_mode()
 
     def _report_crash(self, e: Exception, records: Optional[List[FileRecord]]) -> None:
         try:
@@ -133,7 +141,8 @@ class ScanWorker(QThread):
             records=records,
             progress_callback=_exact_cb,
             stop_check=self.isInterruptionRequested,
-            cache_manager=cache
+            cache_manager=cache,
+            reference_mode=self._prune_to_reference(),
         )
 
     def _run_images(
@@ -165,7 +174,8 @@ class ScanWorker(QThread):
                 similarity_threshold=self.similarity_threshold,
                 mode=ScanMode.IMAGES,
                 stop_check=self.isInterruptionRequested,
-                progress_callback=_cluster_img_cb
+                progress_callback=_cluster_img_cb,
+                reference_mode=self._prune_to_reference(),
             )
             groups = verify_identical_groups(
                 groups,
@@ -205,7 +215,8 @@ class ScanWorker(QThread):
                 similarity_threshold=self.similarity_threshold,
                 mode=ScanMode.VIDEOS,
                 stop_check=self.isInterruptionRequested,
-                progress_callback=_cluster_vid_cb
+                progress_callback=_cluster_vid_cb,
+                reference_mode=self._prune_to_reference(),
             )
             emit("Grouping complete.", len(valid_records), len(valid_records), 4)
         del embeddings
@@ -247,6 +258,10 @@ class FullScanWorker(ScanWorker):
         super().__init__(scan_paths, excluded_paths, ScanMode.EXACT, similarity_threshold, parent=parent)
         # (mode, records) of every mode that finished, for the post-scan cache pruning
         self.records_by_mode: List[Tuple[ScanMode, List[FileRecord]]] = []
+
+    def _prune_to_reference(self) -> bool:
+        # Full Scan exists to fill the cache of every file, so it reads and compares everything
+        return False
 
     def run(self):
         with _KeepSystemAwake():
@@ -290,7 +305,7 @@ class FullScanWorker(ScanWorker):
                 self.records_by_mode.append((mode, records))
                 summary[mode] = {
                     "files": len(records),
-                    "groups": len(filter_reference_groups(groups)) if groups else 0,
+                    "groups": len(filter_reference_groups(groups, self._reference_mode())) if groups else 0,
                 }
                 del groups
 

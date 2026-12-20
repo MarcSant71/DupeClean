@@ -555,6 +555,7 @@ def cluster_by_similarity(
     progress_callback: Optional[Callable[[str, int, int], None]] = None,
     _allow_collapse: bool = True,
     _node_weights: Optional[List[int]] = None,
+    reference_mode: bool = False,
 ) -> List[DuplicateGroup]:
     """
     Computes cosine similarity in upper-triangular GEMM blocks on the GPU
@@ -565,12 +566,22 @@ def cluster_by_similarity(
     - For normal libraries (<= 2M edges), resolves every clique directly from the
       Pass 1 edges without repeating the N×N GEMM in Pass 2.
     - Keeps an automatic batched Pass 2 fallback for ultra-dense graphs.
+    - reference_mode (a Reference folder is scanned, so only groups holding a reference file are
+      shown): Pass 1 compares only reference rows against every file (R x N instead of N^2 / 2) and
+      only reference files lead groups. Reference files always lead first and every edge they have is
+      still found, so the groups that hold a reference file are exactly those of a full run.
     """
     n = len(records)
     if n <= 1 or embeddings.shape[0] != n:
         return []
     if stop_check and stop_check():
         return []
+    if reference_mode:
+        n_refs = sum(1 for r in records if getattr(r, "is_reference", False))
+        # No reference file, or nothing but reference files: no group could be shown. (Collapsed
+        # representatives stand for buckets that may hold normal copies too, so only n_refs == 0 counts.)
+        if n_refs == 0 or (n_refs == n and _node_weights is None):
+            return []
 
     # Canonical input order (by path): groups must never depend on the order in which concurrent I/O
     # workers happened to deliver the files (several devices are read at once). Done once, at the top level.
@@ -606,6 +617,7 @@ def cluster_by_similarity(
                     progress_callback=progress_callback,
                     _allow_collapse=False,
                     _node_weights=weights,
+                    reference_mode=reference_mode,
                 )
                 if stop_check and stop_check():
                     return []
@@ -653,74 +665,112 @@ def cluster_by_similarity(
         total_sparse_edges = 0
 
         last_progress_time = 0.0
-        # Progress counts compared pairs: the upper-triangular loop gives each row block less work than
-        # the previous one, so counting rows would make the bar crawl first and race at the end
-        total_pairs = n * (n - 1) // 2
+        is_ref_arr = np.array([1 if getattr(r, "is_reference", False) else 0 for r in records], dtype=np.int32)
+        is_ref_tensor = torch.from_numpy(is_ref_arr).to(device)
 
-        for i in range(0, n, row_block):
+        def _pass1_blocks():
+            """
+            Yield (sim_block, nz_r, nz_c, global_r, global_c, done_pairs, total_pairs, last) for every
+            tile holding pairs above the threshold, with global_r < global_c (each pair once).
+            Progress counts compared pairs: the upper-triangular loop gives each row block less work than
+            the previous one, so counting rows would make the bar crawl first and race at the end.
+            """
+            if not reference_mode:
+                total_pairs = n * (n - 1) // 2
+                for i in range(0, n, row_block):
+                    end_i = min(i + row_block, n)
+                    row_embs = tile_src.fetch(i, end_i)
+                    # Upper-triangular GEMM: only columns [i .. n-1] (half the FLOPs), in bounded column tiles
+                    col_ranges = [(j, min(j + col_tile, n)) for j in range(i, n, col_tile)]
+                    for j0, j1, col_embs in tile_src.iter_tiles(col_ranges):
+                        if stop_check and stop_check():
+                            return
+                        sim_block = torch.matmul(row_embs, col_embs.t())
+                        mask = sim_block >= similarity_threshold
+                        # Keep only global col > global row (drops diagonal & lower triangle where the tile crosses it)
+                        if j0 < end_i:
+                            mask.triu_(diagonal=i - j0 + 1)
+                        nz_r, nz_c = torch.nonzero(mask, as_tuple=True)
+                        if nz_r.numel():
+                            yield sim_block, nz_r, nz_c, nz_r + i, nz_c + j0, None, total_pairs, False
+                    done_pairs = end_i * (n - 1) - end_i * (end_i - 1) // 2
+                    yield None, None, None, None, None, done_pairs, total_pairs, end_i == n
+                return
+
+            # Reference mode: reference rows x all columns. A pair of two reference files is kept once
+            # (column > row); a reference-normal pair always comes from its reference row.
+            ref_t = torch.nonzero(is_ref_tensor).squeeze(1)
+            n_r = ref_t.numel()
+            total_pairs = n_r * (n - 1) - n_r * (n_r - 1) // 2
+            col_ranges = [(j, min(j + col_tile, n)) for j in range(0, n, col_tile)]
+            for b0 in range(0, n_r, row_block):
+                b1 = min(b0 + row_block, n_r)
+                rows_g = ref_t[b0:b1]
+                row_embs = _gather_rows(embeddings, rows_g, device, compute_dtype)
+                for j0, j1, col_embs in tile_src.iter_tiles(col_ranges):
+                    if stop_check and stop_check():
+                        return
+                    sim_block = torch.matmul(row_embs, col_embs.t())
+                    nz_r, nz_c = torch.nonzero(sim_block >= similarity_threshold, as_tuple=True)
+                    if nz_r.numel() == 0:
+                        continue
+                    g_r = rows_g[nz_r]
+                    g_c = nz_c + j0
+                    keep = (is_ref_tensor[g_c] == 0) | (g_c > g_r)
+                    if not bool(keep.all()):
+                        nz_r, nz_c, g_r, g_c = nz_r[keep], nz_c[keep], g_r[keep], g_c[keep]
+                        if nz_r.numel() == 0:
+                            continue
+                    yield sim_block, nz_r, nz_c, torch.minimum(g_r, g_c), torch.maximum(g_r, g_c), None, total_pairs, False
+                done_pairs = b1 * (n - 1) - b1 * (b1 - 1) // 2
+                yield None, None, None, None, None, done_pairs, total_pairs, b1 == n_r
+
+        for sim_block, nz_r, nz_c, global_r, global_c, done_pairs, total_pairs, last in _pass1_blocks():
             if stop_check and stop_check():
                 return []
-            end_i = min(i + row_block, n)
-            row_embs = tile_src.fetch(i, end_i)
-            # Upper-triangular GEMM: only columns [i .. n-1] (half the FLOPs), split into bounded column tiles
-            col_ranges = [(j, min(j + col_tile, n)) for j in range(i, n, col_tile)]
+            if sim_block is None:
+                now = time.time()
+                if progress_callback and (now - last_progress_time >= 0.08 or last):
+                    last_progress_time = now
+                    progress_callback(
+                        f"Analyzing similarities ({format_count(done_pairs)}/{format_count(total_pairs)} comparisons)...",
+                        done_pairs,
+                        total_pairs,
+                    )
+                continue
+            if durations is not None:
+                dur_ok = _filter_pairs_by_duration(global_r, global_c, durations)
+                if not dur_ok.all():
+                    nz_r = nz_r[dur_ok]
+                    nz_c = nz_c[dur_ok]
+                    global_r = global_r[dur_ok]
+                    global_c = global_c[dur_ok]
 
-            for j0, j1, col_embs in tile_src.iter_tiles(col_ranges):
-                if stop_check and stop_check():
-                    return []
-                sim_block = torch.matmul(row_embs, col_embs.t())
-                mask = sim_block >= similarity_threshold
+            edge_cnt = global_r.numel()
+            if edge_cnt > 0:
+                if w_tensor is not None:
+                    degrees.index_add_(0, global_r, w_tensor[global_c])
+                    degrees.index_add_(0, global_c, w_tensor[global_r])
+                else:
+                    ones = torch.ones(edge_cnt, dtype=torch.int32, device=device)
+                    degrees.index_add_(0, global_r, ones)
+                    degrees.index_add_(0, global_c, ones)
 
-                # Keep only global col > global row (drops diagonal & lower triangle where the tile crosses it)
-                if j0 < end_i:
-                    mask.triu_(diagonal=i - j0 + 1)
-
-                nz_r, nz_c = torch.nonzero(mask, as_tuple=True)
-                if nz_r.numel() == 0:
-                    continue
-                global_r = nz_r + i
-                global_c = nz_c + j0
-
-                if durations is not None:
-                    dur_ok = _filter_pairs_by_duration(global_r, global_c, durations)
-                    if not dur_ok.all():
-                        nz_r = nz_r[dur_ok]
-                        nz_c = nz_c[dur_ok]
-                        global_r = global_r[dur_ok]
-                        global_c = global_c[dur_ok]
-
-                edge_cnt = global_r.numel()
-                if edge_cnt > 0:
-                    if w_tensor is not None:
-                        degrees.index_add_(0, global_r, w_tensor[global_c])
-                        degrees.index_add_(0, global_c, w_tensor[global_r])
+                if keep_sparse_edges:
+                    if total_sparse_edges + edge_cnt <= _SPARSE_EDGE_BUDGET:
+                        nz_scores = sim_block[nz_r, nz_c]
+                        edge_chunks_u.append(global_r.cpu().numpy())
+                        edge_chunks_v.append(global_c.cpu().numpy())
+                        edge_chunks_s.append(nz_scores.float().cpu().numpy())
+                        total_sparse_edges += edge_cnt
                     else:
-                        ones = torch.ones(edge_cnt, dtype=torch.int32, device=device)
-                        degrees.index_add_(0, global_r, ones)
-                        degrees.index_add_(0, global_c, ones)
+                        keep_sparse_edges = False
+                        edge_chunks_u.clear()
+                        edge_chunks_v.clear()
+                        edge_chunks_s.clear()
 
-                    if keep_sparse_edges:
-                        if total_sparse_edges + edge_cnt <= _SPARSE_EDGE_BUDGET:
-                            nz_scores = sim_block[nz_r, nz_c]
-                            edge_chunks_u.append(global_r.cpu().numpy())
-                            edge_chunks_v.append(global_c.cpu().numpy())
-                            edge_chunks_s.append(nz_scores.float().cpu().numpy())
-                            total_sparse_edges += edge_cnt
-                        else:
-                            keep_sparse_edges = False
-                            edge_chunks_u.clear()
-                            edge_chunks_v.clear()
-                            edge_chunks_s.clear()
-
-            now = time.time()
-            if progress_callback and (now - last_progress_time >= 0.08 or end_i == n):
-                last_progress_time = now
-                done_pairs = end_i * (n - 1) - end_i * (end_i - 1) // 2
-                progress_callback(
-                    f"Analyzing similarities ({format_count(done_pairs)}/{format_count(total_pairs)} comparisons)...",
-                    done_pairs,
-                    total_pairs,
-                )
+        if stop_check and stop_check():
+            return []
 
         # Degree-0 files have no similar pairs
         unassigned[degrees <= 0] = False
@@ -732,9 +782,6 @@ def cluster_by_similarity(
 
         # 3. Smart leader ordering:
         # Prioritizes Reference files (is_reference=True) and higher connectivity degree/density
-        is_ref_arr = np.array([1 if getattr(r, "is_reference", False) else 0 for r in records], dtype=np.int32)
-        is_ref_tensor = torch.from_numpy(is_ref_arr).to(device)
-
         cand_degrees = degrees[candidates]
         if w_tensor is not None:
             cand_degrees = cand_degrees + (w_tensor[candidates] - 1)
@@ -743,6 +790,9 @@ def cluster_by_similarity(
         sorted_perm = torch.argsort(composite_keys, descending=True, stable=True)  # ties -> path order
         sorted_order = candidates[sorted_perm]
         sorted_degrees_cpu = cand_degrees[sorted_perm].cpu().tolist()
+        # Reference mode: only reference files lead groups (they sort first); a group led by a normal
+        # file holds no reference file and would be hidden
+        leader_end = int(cand_refs.sum().item()) if reference_mode else total_candidates
 
         # Keep CPU index to skip already-allocated members with zero CUDA synchronization
         sorted_cpu = sorted_order.cpu().tolist()
@@ -785,7 +835,7 @@ def cluster_by_similarity(
 
             # Process leaders in batches so multi-member cliques (3 <= K <= _BMM_CLIQUE_MAX_K) still use GPU BMM
             pos = 0
-            while pos < total_candidates:
+            while pos < leader_end:
                 if stop_check and stop_check():
                     return []
 
@@ -793,7 +843,7 @@ def cluster_by_similarity(
                 cands_by_row: List[List[int]] = []
                 scores_by_row: List[List[float]] = []
 
-                while pos < total_candidates and len(batch_leaders) < 512:
+                while pos < leader_end and len(batch_leaders) < 512:
                     idx_val = sorted_cpu[pos]
                     pos += 1
                     if not unassigned_cpu[idx_val]:
@@ -918,7 +968,7 @@ def cluster_by_similarity(
         pos = 0
         edge_budget = 250_000
 
-        while pos < total_candidates:
+        while pos < leader_end:
             if stop_check and stop_check():
                 return []
 
@@ -931,7 +981,7 @@ def cluster_by_similarity(
 
             batch_leaders = []
             est_edges = 0
-            while pos < total_candidates and len(batch_leaders) < max_batch_rows:
+            while pos < leader_end and len(batch_leaders) < max_batch_rows:
                 idx_val = sorted_cpu[pos]
                 deg_val = max(1, sorted_degrees_cpu[pos])
                 pos += 1
@@ -1114,7 +1164,9 @@ def apply_reference_rules(group: DuplicateGroup) -> Set[Path]:
     return selected_for_removal
 
 
-def filter_reference_groups(groups: List[DuplicateGroup]) -> List[DuplicateGroup]:
+def filter_reference_groups(
+    groups: List[DuplicateGroup], reference_mode: Optional[bool] = None
+) -> List[DuplicateGroup]:
     """
     Filter and calibrate duplicate groups under the strict Reference Folder policy:
     - If the group has Reference files:
@@ -1124,8 +1176,19 @@ def filter_reference_groups(groups: List[DuplicateGroup]) -> List[DuplicateGroup
          (Eliminates redundant internal duplication within the reference folder itself from results.)
       3. Assemble the group as: 1 master reference file + all duplicates from normal folders.
     - If the group has NO Reference files (e.g., duplicates across normal folders):
-      Keep the group intact as long as it has 2 or more files.
+      - In reference mode (at least one scanned folder is a Reference folder) the group is
+        discarded: marking a Reference folder means "show only what duplicates the reference".
+        To find duplicates among normal folders, the user scans without a Reference folder.
+      - Otherwise keep the group intact as long as it has 2 or more files.
+
+    reference_mode: True when any scanned folder is a Reference folder. None infers it from
+    the groups (any reference file present), which misses a reference folder that matched nothing,
+    so callers that know the scan paths should pass it explicitly.
     """
+    if reference_mode is None:
+        reference_mode = any(f.is_reference for g in groups for f in g.files)
+
+
     filtered_groups: List[DuplicateGroup] = []
     new_group_id = 1
 
@@ -1150,7 +1213,7 @@ def filter_reference_groups(groups: List[DuplicateGroup]) -> List[DuplicateGroup
                 kind=g.kind
             ))
             new_group_id += 1
-        else:
+        elif not reference_mode:
             if len(g.files) > 1:
                 filtered_groups.append(DuplicateGroup(
                     group_id=new_group_id,
