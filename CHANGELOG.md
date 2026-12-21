@@ -2,6 +2,10 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.2.4
+- **Left sidebar in two groups.** **Search** holds everything that searches your folders (Duplicate Files, Similar Images, Similar Videos and Full Scan) and **Tools** holds Delete Empty Folders.
+- **New tool: Rename.** Renames the files in the Folders to Scan: renumbers a series without holes (`Holiday2`, `Holiday5`, `Holiday9` become `Holiday1`, `Holiday2`, `Holiday3`) or gives every file a new name with its number (`Photo01`, `Photo02`...) or keeps each name and adds a running number (`beach_1`, `city_2`...), removes text such as `old_`, changes upper/lower case and repairs broken names (damaged characters become `_`). Files with the same name and different extensions (photo + RAW or `.xmp`) keep the same number. The grid shows every new name and flags conflicts before anything changes; files in Reference folders are left as they are. Nothing is ever overwritten (swaps such as `1` ↔ `2` are handled), no file is read, the cache follows the new names so the next scan reads nothing again, and **Undo Last Rename** gives the files their old names back, even after DupeClean is closed. Help has a Rename section with examples of every pattern.
+
 ### What's New in v2.2.3
 - **Reference folders now show only matches with the reference.** When at least one folder is marked as Reference, results list only groups that contain a file from a Reference folder. Duplicates found only among the other folders are no longer mixed in; to find those, scan again without a Reference folder.
 - **Faster scans with a Reference folder.** Duplicate Files no longer reads files whose size or first bytes match nothing in the Reference folder, and Similar Images and Similar Videos compare each file only with the Reference files instead of with every other file. Results are the same, with less disk reading and faster grouping.

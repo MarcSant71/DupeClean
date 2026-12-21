@@ -457,6 +457,35 @@ class ResultsModel(QAbstractTableModel):
             )
         return selected_count, selected_bytes
 
+    def rename_paths(self, new_by_old: Dict[str, Path]) -> None:
+        """Files renamed by the Rename tool keep their place in the results under their new name.
+        Keys are os.path.normcase(old path)."""
+        if not new_by_old or not self._entries:
+            return
+        changed = []
+        for entry in self._entries:
+            hit = False
+            for rec in entry.files:
+                new = new_by_old.get(os.path.normcase(str(rec.path)))
+                if new is not None:
+                    rec.path = new
+                    rec.name = new.name
+                    hit = True
+            if hit:
+                changed.append(entry)
+        if not changed:
+            return
+        self.beginResetModel()
+        try:
+            for entry in changed:
+                entry.display_order = None
+                f0 = entry.files[0]
+                entry.k_name = (f0.name or f0.path.name or "").lower()
+                entry.k_path = str(f0.path).lower()
+            self._rebuild_flat_index()
+        finally:
+            self.endResetModel()
+
     def remove_deleted_paths(self, deleted_paths: Set[Path]) -> List[DuplicateGroup]:
         if not deleted_paths or not self._entries:
             return [e.group for e in self._entries]
@@ -1085,6 +1114,13 @@ class ResultsWidget(QWidget):
                 if entry.checked[fi] and not rec.is_reference:
                     selected.append(rec)
         return selected
+
+    def rename_files(self, renamed: List[Tuple[str, str]]) -> None:
+        """Show files renamed by the Rename tool under their new names."""
+        if not renamed or not self.groups:
+            return
+        self.model.rename_paths({os.path.normcase(old): Path(new) for old, new in renamed})
+        self.file_selected.emit(None)
 
     def remove_deleted_files(self, deleted_paths: Set[Path]):
         """Remove deleted paths from the model and discard groups left with <= 1 file."""

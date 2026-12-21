@@ -1472,6 +1472,27 @@ class CacheManager:
                     updates,
                 )
 
+    def rename_paths(self, renames: Sequence[Tuple[str, str]]) -> None:
+        """
+        Files renamed inside their folder (Rename tool): only the path changes. The volume and NTFS file
+        id stay the same on a rename, so nothing is read from disk. Paths go through a marker first, so
+        swaps (1 <-> 2) never overwrite each other's row.
+        """
+        pairs = [(str(old), str(new)) for old, new in renames if str(old) != str(new)]
+        if not pairs:
+            return
+        marker = "\x00rename\x00"
+        with self._get_connection() as conn:
+            for table in self._ALL_CACHE_TABLES:
+                conn.executemany(
+                    f"UPDATE OR REPLACE {table} SET path = ? WHERE path = ?;",
+                    [(marker + new, old) for old, new in pairs],
+                )
+                conn.executemany(
+                    f"UPDATE OR REPLACE {table} SET path = ? WHERE path = ?;",
+                    [(new, marker + new) for _old, new in pairs],
+                )
+
     def prune_scanned_roots(
         self,
         scan_paths: Sequence[ScanPath],

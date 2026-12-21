@@ -5,6 +5,7 @@ Multithreaded worker (QThread) for asynchronous scanning without freezing the GU
 import os
 import shutil
 import stat
+import time
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 import send2trash
@@ -560,3 +561,86 @@ class EmptyFolderWorker(QThread):
             if idx % 50 == 0 or idx == total:
                 self.progress.emit(f"Deleting empty folders... ({idx:,}/{total:,})", idx, total)
         self.removed.emit(removed, errors)
+
+
+class RenameApplyWorker(QThread):
+    """
+    Rename files for the Rename tool (or undo the last rename), then move their cache rows to the new
+    names so the next scan reads nothing again. The renames done are saved as the new undo log; an undo
+    clears it.
+    """
+
+    progress = Signal(str, "qint64", "qint64")  # (status_msg, current, total)
+    renamed = Signal(list, list)                # ([(old path, new path)], errors)
+
+    def __init__(self, moves: list, undo: bool = False, parent=None):
+        super().__init__(parent)
+        self.moves = moves
+        self.undo = undo
+
+    def run(self):
+        from dupeclean.core.renamer import UNDO_FILE_NAME, apply_moves, save_undo_log
+        from dupeclean.core.cache import get_default_cache_db_path
+
+        verb = "Undoing rename" if self.undo else "Renaming"
+        last = [0.0]
+
+        def _cb(current: int, total: int):
+            now = time.monotonic()
+            if now - last[0] >= 0.1 or current == total:
+                last[0] = now
+                self.progress.emit(f"{verb}... ({current:,}/{total:,})", current, total)
+
+        done, errors = apply_moves(self.moves, stop_check=self.isInterruptionRequested, progress_callback=_cb)
+
+        try:
+            log_path = get_default_cache_db_path().parent / UNDO_FILE_NAME
+            if self.undo:
+                log_path.unlink(missing_ok=True)
+            elif done:
+                save_undo_log(log_path, done)
+        except Exception as e:
+            if not self.undo:
+                errors.append(f"The undo list could not be saved: {e}")
+
+        if done:
+            try:
+                CacheManager().rename_paths(done)
+            except Exception:
+                pass  # the next scan finds the files again through their NTFS file id
+
+        self.renamed.emit(done, errors)
+
+
+class RenameListWorker(QThread):
+    """List the files of the Folders to Scan for the Rename tool: directory entries only, no file is opened."""
+
+    progress = Signal(str)
+    listed = Signal(object)  # FolderListing, or None when stopped
+
+    def __init__(self, scan_paths: List[ScanPath], excluded_paths: List[Path], parent=None):
+        super().__init__(parent)
+        self.scan_paths = scan_paths
+        self.excluded_paths = excluded_paths
+
+    def run(self):
+        from dupeclean.core.renamer import list_files_to_rename
+
+        last = [0.0]
+
+        def _cb(folders: int, files: int):
+            now = time.monotonic()
+            if now - last[0] >= 0.1:
+                last[0] = now
+                self.progress.emit(f"Listing files... ({folders:,} folders, {files:,} files)")
+
+        try:
+            listing = list_files_to_rename(
+                [(sp.path, sp.is_reference) for sp in self.scan_paths],
+                self.excluded_paths,
+                stop_check=self.isInterruptionRequested,
+                progress_callback=_cb,
+            )
+        except Exception:
+            listing = None
+        self.listed.emit(None if self.isInterruptionRequested() else listing)

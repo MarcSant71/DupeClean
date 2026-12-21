@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QListWidget,
     QListWidgetItem, QPushButton, QLabel, QSlider,
     QMessageBox, QFileDialog, QSplitter, QFrame, QSizePolicy, QMenu,
-    QApplication, QStyledItemDelegate, QStyle, QStyleOptionViewItem,
+    QApplication, QStyledItemDelegate, QStyle, QStyleOptionViewItem, QAbstractItemView, QStackedWidget,
 )
 
 from dupeclean import __version__
@@ -29,12 +29,18 @@ from dupeclean.core.cache import CacheManager
 from dupeclean.ui.folder_panel import FolderPanel
 from dupeclean.ui.results_table import ResultsWidget, format_size
 from dupeclean.ui.preview_panel import PreviewPanel
+from dupeclean.ui.rename_panel import RenamePanel
 from dupeclean.ui.progress_bar import SmoothProgressBar
 from dupeclean.ui.help_dialog import HelpDialog
 from dupeclean.ui.confirm_dialog import build_confirm_dialog
 from dupeclean.ui.update_controller import UpdateController
 from dupeclean.worker import (
     ScanWorker, FullScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker, EmptyFolderWorker,
+    RenameListWorker, RenameApplyWorker,
+)
+from dupeclean.core.cache import get_default_cache_db_path
+from dupeclean.core.renamer import (
+    CONFLICT, INVALID, RENAME, UNDO_FILE_NAME, load_undo_log, moves_from_plan, undo_moves,
 )
 
 
@@ -313,14 +319,29 @@ class MainWindow(QMainWindow):
 
         sidebar_layout.addSpacing(10)
 
-        # Mode List (Single box holding the 3 modes)
-        self.sidebar_modes = QListWidget()
-        self.sidebar_modes.setObjectName("sidebarModes")
-        self.sidebar_modes.setItemDelegate(ModeItemDelegate(self.sidebar_modes))
-        self.sidebar_modes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.sidebar_modes.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.sidebar_modes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.sidebar_modes.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        def _add_sidebar_section(title: str, box: QListWidget) -> None:
+            """A small muted title right above its box."""
+            section = QVBoxLayout()
+            section.setContentsMargins(0, 0, 0, 0)
+            section.setSpacing(4)
+            lbl = QLabel(title)
+            lbl.setObjectName("sidebarSectionLabel")
+            section.addWidget(lbl)
+            section.addWidget(box)
+            sidebar_layout.addLayout(section)
+
+        def _sidebar_list(object_name: str) -> QListWidget:
+            lst = QListWidget()
+            lst.setObjectName(object_name)
+            lst.setItemDelegate(ModeItemDelegate(lst))
+            lst.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            lst.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            lst.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            return lst
+
+        # Search: the scan modes (one is always the selected mode)
+        self.sidebar_modes = _sidebar_list("sidebarModes")
 
         item_exact = QListWidgetItem("📁 Duplicate Files")
         item_exact.setData(Qt.ItemDataRole.UserRole, ScanMode.EXACT)
@@ -337,7 +358,10 @@ class MainWindow(QMainWindow):
         item_videos.setToolTip("Finds similar videos using GPU-accelerated decoding and temporal matching.")
         item_videos.setSizeHint(QSize(230, 40))
 
-        # Tools share the same list as the modes, but act on click and never become the selected mode
+        # Full Scan (in Search) and Delete Empty Folders act on click and are never selected: the mode stays
+        # highlighted. Rename opens its own view in place of the results, so it stays highlighted while open.
+        self.sidebar_tools = _sidebar_list("sidebarTools")
+
         self.item_full_scan = QListWidgetItem("🔄 Full Scan")
         self.item_full_scan.setToolTip(
             "Runs Duplicate Files, Similar Images and Similar Videos one after another on the\n"
@@ -358,14 +382,26 @@ class MainWindow(QMainWindow):
         self.sidebar_modes.addItem(item_images)
         self.sidebar_modes.addItem(item_videos)
         self.sidebar_modes.addItem(self.item_full_scan)
-        self.sidebar_modes.addItem(self.item_empty_dirs)
         self.sidebar_modes.setCurrentRow(0)
         self.sidebar_modes.currentRowChanged.connect(self._on_mode_changed)
         self.sidebar_modes.itemClicked.connect(self._on_tool_clicked)
-        # 40 px per item + 8 px of frame and padding
-        self.sidebar_modes.setFixedHeight(40 * self.sidebar_modes.count() + 8)
 
-        sidebar_layout.addWidget(self.sidebar_modes)
+        self.item_rename = QListWidgetItem("✏️ Rename")
+        self.item_rename.setToolTip(
+            "Renames the files in the Folders to Scan: renumbers series without holes, removes text such as\n"
+            "old_ and repairs broken names. The grid shows every new name before anything changes."
+        )
+        self.item_rename.setSizeHint(QSize(230, 40))
+
+        self.sidebar_tools.addItem(self.item_rename)
+        self.sidebar_tools.addItem(self.item_empty_dirs)
+        self.sidebar_tools.itemClicked.connect(self._on_tool_clicked)
+
+        for lst in (self.sidebar_modes, self.sidebar_tools):
+            # 40 px per item + 8 px of frame and padding
+            lst.setFixedHeight(40 * lst.count() + 8)
+
+        _add_sidebar_section("Search", self.sidebar_modes)
 
         # Similarity Parameter Box (for Images & Videos)
         self.container_slider = QFrame()
@@ -403,6 +439,9 @@ class MainWindow(QMainWindow):
 
         self.container_slider.setVisible(False)
         sidebar_layout.addWidget(self.container_slider)
+
+        sidebar_layout.addSpacing(6)
+        _add_sidebar_section("Tools", self.sidebar_tools)
 
         sidebar_layout.addStretch()
 
@@ -544,13 +583,21 @@ class MainWindow(QMainWindow):
         self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.h_splitter.setChildrenCollapsible(True)
 
-        # Results table
+        # Results table, or the Rename tool in its place
+        self.center_stack = QStackedWidget()
         self.results_widget = ResultsWidget()
         self.results_widget.selection_changed.connect(self._on_selection_changed)
         self.results_widget.selection_progress.connect(self._on_operation_progress)
         self.results_widget.status_message.connect(self._on_status_message)
         self.results_widget.file_selected.connect(self._on_file_selected)
-        self.h_splitter.addWidget(self.results_widget)
+        self.rename_panel = RenamePanel()
+        self.center_stack.addWidget(self.results_widget)
+        self.center_stack.addWidget(self.rename_panel)
+        self.h_splitter.addWidget(self.center_stack)
+        self.rename_list_worker: Optional[RenameListWorker] = None
+        self.rename_apply_worker: Optional[RenameApplyWorker] = None
+        self.rename_panel.rename_requested.connect(self._rename_files)
+        self.rename_panel.undo_requested.connect(self._undo_last_rename)
 
         # Side Preview Panel (Starts hidden until a photo/video file is clicked)
         self.preview_panel = PreviewPanel()
@@ -563,7 +610,7 @@ class MainWindow(QMainWindow):
         # Folders Panel (Included with Ref and Excluded) - BOTTOM
         self.folder_panel = FolderPanel()
         self.folder_panel.folders_cleared.connect(self._on_folders_cleared)
-        self.folder_panel.folders_changed.connect(lambda _cnt: self._sync_controls_state())
+        self.folder_panel.folders_changed.connect(self._on_folders_changed)
         self.v_splitter.addWidget(self.folder_panel)
 
         self.v_splitter.setSizes([520, 240])
@@ -714,10 +761,12 @@ class MainWindow(QMainWindow):
         item = self.sidebar_modes.item(row)
         if not item:
             return
+        if self.is_rename_view() and isinstance(item.data(Qt.ItemDataRole.UserRole), ScanMode):
+            self._exit_rename_view()
 
         new_mode = item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(new_mode, ScanMode):
-            # A tool item: keep the current mode highlighted
+            # Full Scan: keep the current mode highlighted
             self._select_mode_row(self.current_mode)
             return
         if new_mode == self.current_mode:
@@ -767,6 +816,8 @@ class MainWindow(QMainWindow):
             or (getattr(self, "file_worker", None) and self.file_worker.isRunning())
             or (getattr(self, "cache_worker", None) and self.cache_worker.isRunning())
             or (getattr(self, "empty_dir_worker", None) and self.empty_dir_worker.isRunning())
+            or (getattr(self, "rename_list_worker", None) and self.rename_list_worker.isRunning())
+            or (getattr(self, "rename_apply_worker", None) and self.rename_apply_worker.isRunning())
         )
         has_folders = self.folder_panel.table_included.rowCount() > 0
         has_results = bool(getattr(self.results_widget, "groups", None))
@@ -778,11 +829,17 @@ class MainWindow(QMainWindow):
         self.act_check_updates.setEnabled(not is_busy)
         self.btn_update.setEnabled(not is_busy)
         self.sidebar_modes.setEnabled(not is_busy)
-        # Tools need folders to work on; non-selectable so a click never moves the mode highlight
+        self.sidebar_tools.setEnabled(not is_busy)
+        # Tools need folders to work on; non-selectable, they act on click
         tool_flags = Qt.ItemFlag.ItemIsEnabled if has_folders else Qt.ItemFlag.NoItemFlags
         for tool_item in (self.item_full_scan, self.item_empty_dirs):
             if tool_item.flags() != tool_flags:
                 tool_item.setFlags(tool_flags)
+        # Rename can be opened without folders (it then asks for some); selectable to show it is open
+        rename_flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        if self.item_rename.flags() != rename_flags:
+            self.item_rename.setFlags(rename_flags)
+        self.rename_panel.setEnabled(not is_busy)
         self.slider_sim.setEnabled(not is_busy)
         self.folder_panel.setEnabled(not is_busy)
         self.btn_select_menu.setEnabled(has_results and not is_busy)
@@ -926,6 +983,7 @@ class MainWindow(QMainWindow):
         self._stop_maintenance_worker()
 
         self.results_widget.clear()
+        self.rename_panel.clear()
         if hasattr(self, "preview_panel"):
             self.preview_panel.clear()
             self.preview_panel.setVisible(False)
@@ -1053,10 +1111,19 @@ class MainWindow(QMainWindow):
     def _on_tool_clicked(self, item: QListWidgetItem):
         if not item.flags() & Qt.ItemFlag.ItemIsEnabled:
             return
+        if item is self.item_rename:
+            self._enter_rename_view()
+            return
+        if isinstance(item.data(Qt.ItemDataRole.UserRole), ScanMode):
+            # Clicking the current mode (no row change) also leaves the Rename view
+            if self.is_rename_view():
+                self._exit_rename_view()
+            return
         if item is self.item_empty_dirs:
-            self._select_mode_row(self.current_mode)
             self._find_empty_folders()
         elif item is self.item_full_scan:
+            if self.is_rename_view():
+                self._exit_rename_view()
             self._select_mode_row(self.current_mode)
             self._start_full_scan()
 
@@ -1142,6 +1209,8 @@ class MainWindow(QMainWindow):
         self._sync_controls_state(busy=False)
         folder_word = "folder" if len(removed) == 1 else "folders"
         status = f"{len(removed):,} empty {folder_word} deleted."
+        if removed and self.is_rename_view():
+            QTimer.singleShot(0, self._list_files_for_rename)  # the folder names they held are free now
         if errors:
             status += f" {len(errors):,} could not be deleted."
         self.lbl_status.setText(status)
@@ -1152,7 +1221,183 @@ class MainWindow(QMainWindow):
                 f"{status}\n\n" + "\n".join(errors[:5]),
             )
 
+    # ------------------------------------------------------------------
+    # Tools: Rename
+    # ------------------------------------------------------------------
+    def is_rename_view(self) -> bool:
+        return self.center_stack.currentWidget() is self.rename_panel
+
+    def _set_duplicate_actions_visible(self, visible: bool) -> None:
+        for btn in (self.btn_select_menu, self.btn_move, self.btn_delete_trash, self.btn_delete_perm, self.btn_save):
+            btn.setVisible(visible)
+
+    def _enter_rename_view(self) -> None:
+        self.sidebar_modes.clearSelection()
+        self.sidebar_tools.setCurrentItem(self.item_rename)
+        if self.is_rename_view():
+            return
+        self.center_stack.setCurrentWidget(self.rename_panel)
+        self.container_slider.setVisible(False)
+        self._set_duplicate_actions_visible(False)
+        self.btn_scan.setToolTip("Lists the files of the Folders to Scan to preview their new names.")
+        self.preview_panel.clear()
+        self.preview_panel.setVisible(False)
+        self._refresh_undo_rename()
+        if not self.rename_panel.has_listing() and self.folder_panel.get_scan_paths():
+            self._list_files_for_rename()
+        elif not self.folder_panel.get_scan_paths():
+            self.lbl_status.setText("Add the folders whose files you want to rename.")
+
+    def _exit_rename_view(self) -> None:
+        self.sidebar_tools.clearSelection()
+        self.sidebar_tools.setCurrentItem(None)
+        self.center_stack.setCurrentWidget(self.results_widget)
+        self._set_duplicate_actions_visible(True)
+        self.btn_scan.setToolTip("")
+        self.container_slider.setVisible(self.current_mode in (ScanMode.IMAGES, ScanMode.VIDEOS))
+        self._select_mode_row(self.current_mode)
+        self._sync_controls_state()
+
+    def _on_folders_changed(self, _count: int = 0) -> None:
+        self._sync_controls_state()
+        if self.is_rename_view() and not self._has_running_operation():
+            if self.folder_panel.get_scan_paths():
+                self._list_files_for_rename()
+            else:
+                self.rename_panel.clear()
+
+    def _list_files_for_rename(self) -> None:
+        if self._has_running_operation() or self._is_busy:
+            return
+        scan_paths = self.folder_panel.get_scan_paths()
+        if not scan_paths:
+            return
+        self._sync_controls_state(busy=True)
+        self._show_indeterminate_progress("Listing... ")
+        self.lbl_status.setText("Listing files...")
+        worker = RenameListWorker(scan_paths, self.folder_panel.get_excluded_paths(), parent=self)
+        worker.progress.connect(self.lbl_status.setText)
+        worker.listed.connect(self._on_rename_listed)
+        worker.finished.connect(self._on_rename_list_worker_done)
+        self.rename_list_worker = worker
+        worker.start()
+
+    @Slot(object)
+    def _on_rename_listed(self, listing) -> None:
+        self.rename_list_worker = None
+        self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+        if listing is None:
+            self.lbl_status.setText("Listing stopped.")
+            return
+        rename_done = getattr(self, "_rename_done", None)
+        self._rename_done = None
+        if rename_done and rename_done[0]:
+            done, status = rename_done
+            self.rename_panel.set_listing(listing, renamed=done, result_text=status)
+            self.lbl_status.setText(status)
+            return
+        self.rename_panel.set_listing(listing)
+        self.lbl_status.setText(
+            rename_done[1] if rename_done
+            else f"{len(listing.files):,} files listed. Set the rules and check the new names."
+        )
+
+    @Slot()
+    def _on_rename_list_worker_done(self) -> None:
+        worker = self.sender()
+        if worker is not None and worker is self.rename_list_worker:
+            self.rename_list_worker = None
+            self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+
+    @staticmethod
+    def _undo_rename_log_path() -> Path:
+        return get_default_cache_db_path().parent / UNDO_FILE_NAME
+
+    def _refresh_undo_rename(self) -> None:
+        log = load_undo_log(self._undo_rename_log_path())
+        self.rename_panel.set_undo_available(len(log["renamed"]) if log else 0)
+
+    def _rename_files(self) -> None:
+        if self._has_running_operation() or self._is_busy:
+            return
+        plan = self.rename_panel.plan()
+        moves = moves_from_plan(plan)
+        if not moves:
+            return
+        skipped = sum(1 for e in plan if e.status in (CONFLICT, INVALID))
+        count = len(moves)
+        file_word = "file" if count == 1 else "files"
+        message = f"Rename <b>{count:,}</b> {file_word} as shown in the list?"
+        if skipped:
+            message += f"<br><br>{skipped:,} with a conflict or an invalid name will keep their names."
+        message += "<br><br>You can give them their old names back with <b>Undo Last Rename</b>."
+        if self._build_confirm_dialog(title="Rename Files?", message=message, destructive=False).exec() \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self._start_rename_worker(moves, undo=False)
+
+    def _undo_last_rename(self) -> None:
+        if self._has_running_operation() or self._is_busy:
+            return
+        log = load_undo_log(self._undo_rename_log_path())
+        if not log:
+            self._refresh_undo_rename()
+            return
+        # No confirmation: undo only puts back names the files had, and its result shows in the grid
+        self._start_rename_worker(undo_moves(log["renamed"]), undo=True)
+
+    def _start_rename_worker(self, moves: list, undo: bool) -> None:
+        self._sync_controls_state(busy=True)
+        self._rename_stage_label = "Undoing... " if undo else "Renaming... "
+        self._on_operation_progress(self._rename_stage_label, 0, len(moves))
+        worker = RenameApplyWorker(moves, undo=undo, parent=self)
+        worker.progress.connect(self._on_rename_apply_progress)
+        self._rename_is_undo = undo
+        worker.renamed.connect(self._on_files_renamed)
+        worker.finished.connect(self._on_rename_apply_worker_done)
+        self.rename_apply_worker = worker
+        worker.start()
+
+    @Slot(str, "qint64", "qint64")
+    def _on_rename_apply_progress(self, msg: str, current: int, total: int) -> None:
+        self._on_operation_progress(getattr(self, "_rename_stage_label", "Renaming... "), current, total)
+        self.lbl_status.setText(msg)
+
+    @Slot(list, list)
+    def _on_files_renamed(self, done: list, errors: list) -> None:
+        undo = getattr(self, "_rename_is_undo", False)
+        self._on_operation_progress("", 0, 0)
+        self.results_widget.rename_files(done)
+        self._refresh_undo_rename()
+        file_word = "file" if len(done) == 1 else "files"
+        status = f"{len(done):,} {file_word} " + ("got their old names back." if undo else "renamed.")
+        if errors:
+            status += f" {len(errors):,} could not be renamed."
+        self.lbl_status.setText(status)
+        # Kept for the new listing: after a rename the grid shows the files under their new names; after an
+        # undo it shows the preview again, so the same rules can be applied once more without editing them
+        self._rename_done = ([] if undo else done, status)
+        if errors and not getattr(self, "_close_pending", False):
+            QMessageBox.warning(self, "Completed with Warnings", f"{status}\n\n" + "\n".join(errors[:5]))
+
+    @Slot()
+    def _on_rename_apply_worker_done(self) -> None:
+        worker = self.sender()
+        if worker is not None and worker is self.rename_apply_worker:
+            self.rename_apply_worker = None
+        self._sync_controls_state(busy=False)
+        # The names on disk changed: list again so the preview starts from them
+        if self.is_rename_view() and not getattr(self, "_close_pending", False):
+            QTimer.singleShot(0, self._list_files_for_rename)
+        else:
+            self._rename_done = None
+
     def _start_scan(self):
+        if self.is_rename_view():
+            self._list_files_for_rename()
+            return
         scan_paths = self.folder_panel.get_scan_paths()
         if not scan_paths:
             QMessageBox.warning(
@@ -1280,6 +1525,14 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("Stopping...")
             self.btn_stop.setEnabled(False)
             self.empty_dir_worker.requestInterruption()
+        elif getattr(self, "rename_list_worker", None) and self.rename_list_worker.isRunning():
+            self.lbl_status.setText("Stopping...")
+            self.btn_stop.setEnabled(False)
+            self.rename_list_worker.requestInterruption()
+        elif getattr(self, "rename_apply_worker", None) and self.rename_apply_worker.isRunning():
+            self.lbl_status.setText("Stopping rename...")
+            self.btn_stop.setEnabled(False)
+            self.rename_apply_worker.requestInterruption()
         elif self._updates.is_busy():
             self.lbl_status.setText("Cancelling update...")
             self.btn_stop.setEnabled(False)
@@ -1294,6 +1547,8 @@ class MainWindow(QMainWindow):
                 getattr(self, "file_worker", None),
                 getattr(self, "cache_worker", None),
                 getattr(self, "empty_dir_worker", None),
+                getattr(self, "rename_list_worker", None),
+                getattr(self, "rename_apply_worker", None),
             )
         )
 

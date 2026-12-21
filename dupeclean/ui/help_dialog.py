@@ -674,6 +674,28 @@ class HelpDialog(QDialog):
         </div>
 
         <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">✏️ Rename (Tool)</h3>
+            <ul>
+                <li><b>What it does:</b> Renames the files in the <b>Folders to Scan</b>. Set the rules on top and the list shows every <b>Current Name &rarr; New Name</b> before anything changes; press <b>Rename</b> to apply them. The extension is always kept, and files in <b>Reference</b> folders are left as they are.</li>
+                <li><b>Order of the rules:</b> <b>Normalize names</b> (repairs broken accents and invisible characters; what can't be recovered becomes <code>_</code>), then <b>Replace text</b>, then <b>Numbering</b>, then upper/lower case.</li>
+                <li><b>Pattern words:</b> <code>{n}</code> is the new number (<b>Start</b> and <b>Digits</b> set how it is written: Digits 3 gives <code>001</code>, <code>002</code>...). <code>{folder}</code> is the folder's name. <code>{name}</code> is the whole current name. <code>{base}</code> is the name without its number at the end and without copy marks such as <code>- Copy</code>, <code>- Cópia</code> or <code>(2)</code>; numbers in the middle stay (<code>2024 Trip 05</code> &rarr; <code>2024 Trip </code>).</li>
+                <li><b>Examples:</b>
+                    <ul>
+                        <li><code>{base}{n}</code> closes the holes of each series: <code>Holiday2</code>, <code>Holiday5</code>, <code>Holiday9</code> &rarr; <code>Holiday1</code>, <code>Holiday2</code>, <code>Holiday3</code>. Copies join their series: <code>Holiday5 - Copy</code> becomes the next <code>Holiday</code>. Each different base has its own count.</li>
+                        <li><code>Wedding_{n}</code> gives every file the same name with one running number: <code>Wedding_1</code>, <code>Wedding_2</code>, <code>Wedding_3</code>...</li>
+                        <li><code>{name}_{n}</code> keeps each name, numbers included, and adds one running number: <code>beach_1</code>, <code>Holiday2_2</code>, <code>sunset_3</code>...</li>
+                        <li><code>{folder} {n}</code> names the files after their folder: in <i>Trip Rome</i>, <code>Trip Rome 1</code>, <code>Trip Rome 2</code>...</li>
+                        <li><code>{folder} - {name}</code> (without <code>{n}</code>) only puts the folder's name in front; nothing is numbered.</li>
+                        <li>To remove a word and keep the rest, use <b>Replace text</b> with the word (e.g. <code> - Copy</code>) and leave <b>with</b> empty; it works without Numbering.</li>
+                    </ul>
+                </li>
+                <li><b>Order of the numbers:</b> by name (natural order: 2 before 10) or by date modified, restarting in each folder or running across all of them. Files with the same name and different extensions (<code>photo.jpg</code> + <code>photo.xmp</code>, RAW + JPG) keep the same number.</li>
+                <li><b>Safe by design:</b> A name already used by another file or folder, or that two files would get, is marked <b>Conflict</b> and that file is skipped; nothing is ever overwritten. Swaps such as <code>1 &harr; 2</code> go through a temporary name. Only folder listings change, no file is read, and the cache follows the new names, so the next scan reads nothing again.</li>
+                <li><b>Undo:</b> <b>Undo Last Rename</b> gives the files of the last rename their old names back, even after DupeClean is closed.</li>
+            </ul>
+        </div>
+
+        <div class="card">
             <h3 style="margin-top:0px; color:#38bdf8;">🧹 Delete Empty Folders (Tool)</h3>
             <ul>
                 <li><b>What it does:</b> Finds every folder inside the <b>Folders to Scan</b> that holds no files (only, at most, other empty folders), lists them and deletes them after you confirm.</li>

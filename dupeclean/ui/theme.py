@@ -297,8 +297,17 @@ QWidget#sidebarContainer {
     border-right: 1px solid #2e2e33;
 }
 
-/* Mode Sidebar (Single Box Wrapping the 3 Modes) */
-QListWidget#sidebarModes {
+/* Sidebar section titles ("Search", "Tools") */
+QLabel#sidebarSectionLabel {
+    color: #71717a;
+    font-size: 11px;
+    font-weight: 600;
+    padding-left: 4px;
+    background: transparent;
+}
+
+/* Sidebar boxes: Search (the 3 scan modes) and Tools */
+QListWidget#sidebarModes, QListWidget#sidebarTools {
     background-color: #202024;
     border: 1px solid #2e2e33;
     border-radius: 6px;
@@ -307,15 +316,15 @@ QListWidget#sidebarModes {
     font-size: 13px;
     font-weight: 500;
 }
-QListWidget#sidebarModes:disabled {
+QListWidget#sidebarModes:disabled, QListWidget#sidebarTools:disabled {
     background-color: #18181b;
     border: 1px solid #222226;
 }
-QListWidget#sidebarModes:focus {
+QListWidget#sidebarModes:focus, QListWidget#sidebarTools:focus {
     border: 1px solid #2e2e33;
     outline: none;
 }
-QListWidget#sidebarModes::item {
+QListWidget#sidebarModes::item, QListWidget#sidebarTools::item {
     padding: 8px 10px 8px 14px;
     background-color: transparent;
     border: none;
@@ -323,31 +332,99 @@ QListWidget#sidebarModes::item {
     color: #e4e4e7;
     margin: 1px 0px;
 }
-QListWidget#sidebarModes::item:hover {
+QListWidget#sidebarModes::item:hover, QListWidget#sidebarTools::item:hover {
     background-color: #27272a;
     color: #ffffff;
 }
-QListWidget#sidebarModes::item:selected {
+QListWidget#sidebarModes::item:selected, QListWidget#sidebarTools::item:selected {
     background-color: #242429;
     color: #ffffff;
     border: none;
     font-weight: bold;
 }
-QListWidget#sidebarModes::item:selected:hover {
+QListWidget#sidebarModes::item:selected:hover, QListWidget#sidebarTools::item:selected:hover {
     background-color: #28282e;
     color: #ffffff;
 }
-QListWidget#sidebarModes::item:disabled {
+QListWidget#sidebarModes::item:disabled, QListWidget#sidebarTools::item:disabled {
     color: #52525b;
 }
-QListWidget#sidebarModes::item:selected:disabled {
+QListWidget#sidebarModes::item:selected:disabled, QListWidget#sidebarTools::item:selected:disabled {
     background-color: #1c1c20;
     color: #71717a;
     border: none;
     font-weight: 500;
 }
-QListWidget#sidebarModes::item:focus {
+QListWidget#sidebarModes::item:focus, QListWidget#sidebarTools::item:focus {
     outline: none;
+}
+
+/* Rename tool: rules card and its fields */
+QFrame#renameRules {
+    background-color: #202024;
+    border: 1px solid #2e2e33;
+    border-radius: 6px;
+}
+QFrame#renameRules QLabel, QLabel#renameFieldLabel {
+    color: #a1a1aa;
+    font-size: 12px;
+    background: transparent;
+}
+QLabel#renameSummary {
+    color: #a1a1aa;
+    font-size: 12px;
+}
+QFrame#renameRules QLineEdit, QFrame#renameRules QSpinBox, QFrame#renameRules QComboBox {
+    background-color: #18181b;
+    color: #e4e4e7;
+    border: 1px solid #3f3f46;
+    border-radius: 4px;
+    padding: 3px 6px;
+    min-height: 20px;
+    selection-background-color: #0369a1;
+}
+QFrame#renameRules QLineEdit:focus, QFrame#renameRules QSpinBox:focus, QFrame#renameRules QComboBox:focus {
+    border: 1px solid #38bdf8;
+}
+QFrame#renameRules QLineEdit:disabled, QFrame#renameRules QSpinBox:disabled, QFrame#renameRules QComboBox:disabled {
+    color: #52525b;
+    border: 1px solid #27272a;
+}
+QFrame#renameRules QComboBox QAbstractItemView {
+    background-color: #202024;
+    color: #e4e4e7;
+    border: 1px solid #3f3f46;
+    selection-background-color: #27272a;
+}
+QWidget#renamePanel QCheckBox {
+    color: #e4e4e7;
+    font-size: 12px;
+    spacing: 6px;
+    background: transparent;
+}
+QWidget#renamePanel QCheckBox:disabled {
+    color: #52525b;
+}
+QWidget#renamePanel QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #52525b;
+    border-radius: 3px;
+    background-color: #18181b;
+}
+QWidget#renamePanel QCheckBox::indicator:hover {
+    border: 1px solid #38bdf8;
+}
+QWidget#renamePanel QCheckBox::indicator:checked {
+    background-color: #0284c7;
+    border: 1px solid #38bdf8;
+}
+QWidget#renamePanel QCheckBox::indicator:disabled {
+    background-color: #18181b;
+    border: 1px solid #27272a;
+}
+QWidget#renamePanel QCheckBox::indicator:checked:disabled {
+    background-color: #1e3a4c;
 }
 
 /* Selection and Context Menus */
