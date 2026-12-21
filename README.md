@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate File Finder**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.2.3)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.2.4)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.2.3-windows-lite.zip`** (~144 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.2.3-windows-full.7z`** (~1.55 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
+> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.2.4-windows-lite.zip`** (~144 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.2.4-windows-full.7z`** (~1.55 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -45,6 +45,8 @@ Most popular deduplicators (Czkawka, dupeGuru, Duplicate Cleaner, etc.) rely on 
   * Similarity threshold slider (70% to 100%) for perceptual image and video matching.
   * Safe file deletion via the Windows Recycle Bin (`Send2Trash`).
   * **Full Scan** tool: runs Duplicate Files, Similar Images and Similar Videos one after another with one click, listing the folders only once, so every file is analyzed and cached (for example overnight) and later scans in any mode read only new or changed files. Windows is kept from sleeping while it runs.
+  * **Rename** tool: renames the files of the scanned folders from a few rules (renumber a series without holes, a name pattern with `{base}`, `{name}`, `{n}` and `{folder}`, replace text, upper/lower case, repair broken names), with a preview of every new name, conflicts flagged, nothing ever overwritten, and **Undo Last Rename**. Files in Reference folders are left as they are.
+  * **Replace with Best Version** (Similar Images): when the same photos exist twice, **Select Worse Versions** selects every copy that has a better version (more pixels or, at the same size, a less compressed file) and **Replace** copies the better version over it, keeping its name, folder and dates. Only 100% identical photos are used; Reference files are never replaced and the replaced files go to the Recycle Bin.
   * **Delete Empty Folders** tool: removes empty folders inside the scanned folders after one confirmation, never touching Excluded Folders, the scanned folders themselves, folder links or Windows system folders.
 
 ---
@@ -91,11 +93,12 @@ Every scan runs through deterministic stages shown on the status line — **4 st
   * Consults the SQLite WAL cache for pre-computed 1,536-byte (FP16) visual feature vectors — portable across CPU and GPU runs — including files that were moved or renamed.
 * **Stage 3/5: Processing Images (Parallel Decoding & 768-D Embeddings):**
   * Each drive is read by up to `16` simultaneous readers on SSD/NVMe, `4` on iSCSI/network storage (adjusted from `1` to `16` during the scan) and **one** on mechanical/USB HDDs; decoding runs outside that limit on every CPU core, so a HDD read one file at a time still keeps all cores busy. HEIC photos are decoded from their embedded thumbnail whenever it is large enough (about 24× faster than a full HEIC decode).
+  * Photos with an embedded color profile (Adobe RGB, Display P3, ProPhoto) are converted to sRGB, so a photo and its sRGB copy compare as identical. Images cached by older versions get a one-time header check; only those with such a profile are recomputed.
   * A 64 px thumbnail of each photo is kept in the cache from this same decode, for the pixel check of Stage 4.
   * Computes normalized **768-D hybrid embeddings** (DINOv2-ViT-S/14 neural features + YCbCr 2D DCT structure) on **RTX Tensor Cores (FP16 CUDA)** or **CPU fallback (FP32)**, and streams them back to SQLite.
 * **Stage 4/5: Grouping (Dense N × N Cosine Matrix Multiplication):**
   * Performs dense all-against-all (**N × N**) cosine similarity matrix multiplication in bounded memory tiles. When embeddings do not fit in VRAM (multi-million-photo libraries on 8–12 GB GPUs), tiles are streamed from system RAM to the GPU instead of falling back to CPU math.
-  * **Verifying identical images:** compares the cached 64 px thumbnails of each group, without reading the photos again, and marks visually identical copies (e.g., JPG vs PNG of the same photo) as 100%.
+  * **Verifying identical images:** compares the cached 64 px thumbnails of each group, without reading the photos again, and marks visually identical copies (e.g., JPG vs PNG of the same photo, or a heavily recompressed copy of a noisy photo) as 100%. A crop, a local edit or an overall brightness/color shift is never counted as identical.
 * **Stage 5/5: Loading Results:** Applies **Mutual Similarity Grouping** based on the interactive similarity slider (70% to 100%). Identifies duplicates with superior visual fidelity across different resolutions, crops, color adjustments, or format conversions (e.g., RAW vs JPEG).
 
 ---
@@ -190,8 +193,8 @@ To keep the download small, the AI components come separately and only the ones 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
 1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
-   * **`DupeClean-v2.2.3-windows-lite.zip`** (~144 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
-   * **`DupeClean-v2.2.3-windows-full.7z`** (~1.55 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-Zip.org/) or WinRAR.
+   * **`DupeClean-v2.2.4-windows-lite.zip`** (~144 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
+   * **`DupeClean-v2.2.4-windows-full.7z`** (~1.55 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-Zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
 The other files on the release page (`…-update-only.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
