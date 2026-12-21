@@ -36,7 +36,7 @@ from dupeclean.ui.confirm_dialog import build_confirm_dialog
 from dupeclean.ui.update_controller import UpdateController
 from dupeclean.worker import (
     ScanWorker, FullScanWorker, FileActionWorker, CacheClearWorker, CacheMaintenanceWorker, EmptyFolderWorker,
-    RenameListWorker, RenameApplyWorker,
+    RenameListWorker, RenameApplyWorker, BestVersionWorker,
 )
 from dupeclean.core.cache import get_default_cache_db_path
 from dupeclean.core.renamer import (
@@ -500,6 +500,13 @@ class MainWindow(QMainWindow):
         menu_select.addAction("Select Longest Path", lambda: self.results_widget.select_custom("except_shortest_path"))
         menu_select.addAction("Select Shortest Path", lambda: self.results_widget.select_custom("except_longest_path"))
         menu_select.addSeparator()
+        self.act_select_worse = menu_select.addAction("Select Worse Versions", self._select_worse_versions)
+        self.act_select_worse.setToolTip(
+            "Similar Images: selects every copy that has a better version of the same photo in its group\n"
+            "(more pixels or, at the same size, a larger file). Use Replace to copy the better version over it."
+        )
+        menu_select.setToolTipsVisible(True)
+        menu_select.addSeparator()
         menu_select.addAction("Invert Selection in Group", lambda: self.results_widget.select_custom("invert_in_group"))
         menu_select.addAction("Invert All", lambda: self.results_widget.invert_all())
         menu_select.addSeparator()
@@ -515,6 +522,14 @@ class MainWindow(QMainWindow):
         self.btn_move.setToolTip("Moves selected files to another folder.")
         self.btn_move.setEnabled(False)
         self.btn_move.clicked.connect(self._move_selected_files)
+
+        self.btn_replace = QPushButton("⬆️ Replace")
+        self.btn_replace.setToolTip(
+            "Similar Images: replaces each selected file with the best version of the same photo in its group.\n"
+            "It keeps its name, folder and dates; the replaced file goes to the Recycle Bin."
+        )
+        self.btn_replace.setEnabled(False)
+        self.btn_replace.clicked.connect(self._replace_with_best)
 
         self.btn_delete_trash = QPushButton("🗑️ Trash")
         self.btn_delete_trash.setToolTip("Sends selected files to the Windows Recycle Bin.")
@@ -532,6 +547,7 @@ class MainWindow(QMainWindow):
 
         actions_layout.addWidget(self.btn_select_menu)
         actions_layout.addWidget(self.btn_move)
+        actions_layout.addWidget(self.btn_replace)
         actions_layout.addWidget(self.btn_delete_trash)
         actions_layout.addWidget(self.btn_delete_perm)
         actions_layout.addWidget(self.btn_save)
@@ -596,6 +612,7 @@ class MainWindow(QMainWindow):
         self.h_splitter.addWidget(self.center_stack)
         self.rename_list_worker: Optional[RenameListWorker] = None
         self.rename_apply_worker: Optional[RenameApplyWorker] = None
+        self.best_worker: Optional[BestVersionWorker] = None
         self.rename_panel.rename_requested.connect(self._rename_files)
         self.rename_panel.undo_requested.connect(self._undo_last_rename)
 
@@ -818,6 +835,7 @@ class MainWindow(QMainWindow):
             or (getattr(self, "empty_dir_worker", None) and self.empty_dir_worker.isRunning())
             or (getattr(self, "rename_list_worker", None) and self.rename_list_worker.isRunning())
             or (getattr(self, "rename_apply_worker", None) and self.rename_apply_worker.isRunning())
+            or (getattr(self, "best_worker", None) and self.best_worker.isRunning())
         )
         has_folders = self.folder_panel.table_included.rowCount() > 0
         has_results = bool(getattr(self.results_widget, "groups", None))
@@ -845,6 +863,7 @@ class MainWindow(QMainWindow):
         self.btn_select_menu.setEnabled(has_results and not is_busy)
         self.btn_save.setEnabled(has_results and not is_busy)
         self.btn_move.setEnabled(has_sel and not is_busy)
+        self.btn_replace.setEnabled(has_sel and not is_busy and self._results_are_images())
         self.btn_delete_trash.setEnabled(has_sel and not is_busy)
         self.btn_delete_perm.setEnabled(has_sel and not is_busy)
 
@@ -947,17 +966,20 @@ class MainWindow(QMainWindow):
         is_busy = bool((self.worker and self.worker.isRunning()) or (getattr(self, 'file_worker', None) and self.file_worker.isRunning()))
         has_sel = (count > 0) and not is_busy
         self.btn_move.setEnabled(has_sel)
+        self.btn_replace.setEnabled(has_sel and self._results_are_images())
         self.btn_delete_trash.setEnabled(has_sel)
         self.btn_delete_perm.setEnabled(has_sel)
 
         if count > 0:
             size_str = format_size(total_bytes)
             self.btn_move.setText(f"📁 Move ({count})")
+            self.btn_replace.setText(f"⬆️ Replace ({count})")
             self.btn_delete_trash.setText(f"🗑️ Trash ({count})")
             self.btn_delete_perm.setText(f"❌ Delete ({count})")
             self.lbl_status.setText(f"Selected: {count} duplicate file(s) ({size_str}) ready for action.")
         else:
             self.btn_move.setText("📁 Move")
+            self.btn_replace.setText("⬆️ Replace")
             self.btn_delete_trash.setText("🗑️ Trash")
             self.btn_delete_perm.setText("❌ Delete")
             if not getattr(self, "_is_scan_mounting", False) and self.results_widget.groups and not is_busy:
@@ -1228,7 +1250,8 @@ class MainWindow(QMainWindow):
         return self.center_stack.currentWidget() is self.rename_panel
 
     def _set_duplicate_actions_visible(self, visible: bool) -> None:
-        for btn in (self.btn_select_menu, self.btn_move, self.btn_delete_trash, self.btn_delete_perm, self.btn_save):
+        for btn in (self.btn_select_menu, self.btn_move, self.btn_replace, self.btn_delete_trash, self.btn_delete_perm,
+                    self.btn_save):
             btn.setVisible(visible)
 
     def _enter_rename_view(self) -> None:
@@ -1529,6 +1552,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("Stopping...")
             self.btn_stop.setEnabled(False)
             self.rename_list_worker.requestInterruption()
+        elif getattr(self, "best_worker", None) and self.best_worker.isRunning():
+            self.lbl_status.setText("Stopping...")
+            self.btn_stop.setEnabled(False)
+            self.best_worker.requestInterruption()
         elif getattr(self, "rename_apply_worker", None) and self.rename_apply_worker.isRunning():
             self.lbl_status.setText("Stopping rename...")
             self.btn_stop.setEnabled(False)
@@ -1549,6 +1576,7 @@ class MainWindow(QMainWindow):
                 getattr(self, "empty_dir_worker", None),
                 getattr(self, "rename_list_worker", None),
                 getattr(self, "rename_apply_worker", None),
+                getattr(self, "best_worker", None),
             )
         )
 
@@ -1884,6 +1912,156 @@ class MainWindow(QMainWindow):
                 "Completed with Warnings",
                 f"{status_msg}\n{len(errors):,} error(s):\n" + "\n".join(errors[:5])
             )
+
+    # ------------------------------------------------------------------
+    # Replace with Best Version (Similar Images results)
+    # ------------------------------------------------------------------
+    def _results_are_images(self) -> bool:
+        groups = getattr(self.results_widget, "groups", None)
+        return bool(groups) and groups[0].kind == ScanMode.IMAGES
+
+    def _start_best_version_plan(self, intent: str) -> None:
+        """Plan the upgrades off the UI thread (reads only image headers the cache lacks), then act."""
+        if self._has_running_operation() or self._is_busy or not self.results_widget.groups:
+            return
+        if not self._results_are_images():
+            QMessageBox.information(
+                self, "Similar Images Only",
+                "Finding the best version of a photo works on Similar Images results.",
+            )
+            return
+        self._best_intent = intent
+        self._best_selected = (
+            {os.path.normcase(str(r.path)) for r in self.results_widget.get_selected_records()}
+            if intent == "replace" else set()
+        )
+        self._sync_controls_state(busy=True)
+        self._show_indeterminate_progress("Comparing... ")
+        self.lbl_status.setText("Comparing the copies of each photo...")
+        worker = BestVersionWorker(groups=list(self.results_widget.groups), parent=self)
+        worker.progress.connect(self._on_best_progress)
+        worker.planned.connect(self._on_best_planned)
+        worker.finished.connect(self._on_best_worker_done)
+        self.best_worker = worker
+        worker.start()
+
+    def _select_worse_versions(self) -> None:
+        self._start_best_version_plan("select")
+
+    def _replace_with_best(self) -> None:
+        if self.results_widget.has_selected_files():
+            self._start_best_version_plan("replace")
+
+    @Slot(str, "qint64", "qint64")
+    def _on_best_progress(self, msg: str, current: int, total: int) -> None:
+        self._on_operation_progress("Reading... ", current, total)
+        self.lbl_status.setText(msg)
+
+    @Slot(object)
+    def _on_best_planned(self, plan) -> None:
+        self.best_worker = None
+        self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+        if plan is None:
+            self.lbl_status.setText("Stopped.")
+            return
+        if getattr(self, "_close_pending", False):
+            return
+        if self._best_intent == "select":
+            self._apply_worse_selection(plan)
+        else:
+            self._confirm_replace(plan)
+
+    def _apply_worse_selection(self, plan) -> None:
+        if not plan:
+            self.results_widget.unselect_all()
+            QMessageBox.information(
+                self, "No Better Versions",
+                "No file has a clearly better version in its group.\n\n"
+                "A better version is the same photo (100% identical pixels) with more pixels or, at the "
+                "same size, a file at least 5% larger. Crops, edits and files in Reference folders are "
+                "never selected.",
+            )
+            return
+        keep_date = [u for u in plan if u.loses_date]
+        targets = [u for u in plan if not u.loses_date]
+        self.results_widget.select_paths({os.path.normcase(str(u.target.path)) for u in targets})
+        size = format_size(sum(u.target.size for u in targets))
+        status = f"{len(targets):,} worse version(s) selected ({size}). Press Replace to copy the better version over them."
+        if keep_date:
+            status += (
+                f" {len(keep_date):,} left unselected: their better version has no date taken (EXIF); "
+                "select them yourself to replace them anyway."
+            )
+        self.lbl_status.setText(status)
+
+    def _confirm_replace(self, plan) -> None:
+        by_target = {os.path.normcase(str(u.target.path)): u for u in plan}
+        selected = getattr(self, "_best_selected", set())
+        upgrades = [by_target[k] for k in selected if k in by_target]
+        skipped = len(selected) - len(upgrades)
+        if not upgrades:
+            QMessageBox.information(
+                self, "No Better Versions",
+                "None of the selected files has a clearly better version in its group.\n\n"
+                "Use Select > Select Worse Versions to select the files that do.",
+            )
+            return
+        count = len(upgrades)
+        file_word = "file" if count == 1 else "files"
+        message = (
+            f"Replace <b>{count:,}</b> {file_word} with the best version of the same photo?"
+            "<br><br>Each one keeps its name, folder and dates; the replaced file goes to the Recycle Bin."
+        )
+        if skipped:
+            message += f"<br><br>{skipped:,} selected file(s) have no better version and stay as they are."
+        lose = sum(1 for u in upgrades if u.loses_date)
+        if lose:
+            message += (
+                f"<br><br><b>ATTENTION:</b> {lose:,} of them have a date taken (EXIF) that the better "
+                "version does not have; that date will be lost."
+            )
+        if self._build_confirm_dialog(title="Replace with Best Version?", message=message, destructive=False).exec() \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self._sync_controls_state(busy=True)
+        self._on_operation_progress("Replacing... ", 0, count)
+        worker = BestVersionWorker(upgrades=upgrades, parent=self)
+        worker.progress.connect(self._on_replace_progress)
+        worker.replaced.connect(self._on_best_replaced)
+        worker.finished.connect(self._on_best_worker_done)
+        self.best_worker = worker
+        worker.start()
+
+    @Slot(str, "qint64", "qint64")
+    def _on_replace_progress(self, msg: str, current: int, total: int) -> None:
+        self._on_operation_progress("Replacing... ", current, total)
+        self.lbl_status.setText(msg)
+
+    @Slot(list, list)
+    def _on_best_replaced(self, done: list, errors: list) -> None:
+        self.best_worker = None
+        self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
+        self.results_widget.replace_files(done)
+        file_word = "file" if len(done) == 1 else "files"
+        status = (
+            f"{len(done):,} {file_word} replaced with the best version. "
+            "The replaced files are in the Recycle Bin."
+        )
+        if errors:
+            status += f" {len(errors):,} could not be replaced."
+        self.lbl_status.setText(status)
+        if errors and not getattr(self, "_close_pending", False):
+            QMessageBox.warning(self, "Completed with Warnings", f"{status}\n\n" + "\n".join(errors[:5]))
+
+    @Slot()
+    def _on_best_worker_done(self) -> None:
+        worker = self.sender()
+        if worker is not None and worker is getattr(self, "best_worker", None):
+            self.best_worker = None
+            self._on_operation_progress("", 0, 0)
+        self._sync_controls_state(busy=False)
 
     def _export_results(self):
         """Exports duplicate results to a text report file."""

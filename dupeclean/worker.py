@@ -563,6 +563,54 @@ class EmptyFolderWorker(QThread):
         self.removed.emit(removed, errors)
 
 
+class BestVersionWorker(QThread):
+    """
+    Replace with Best Version. Without upgrades: plan them for the result groups (reads only the image
+    headers the cache does not have yet). With upgrades: copy each best version over its worse copy and
+    update the cache so the next scan reads nothing.
+    """
+
+    progress = Signal(str, "qint64", "qint64")
+    planned = Signal(object)        # List[Upgrade], or None when stopped
+    replaced = Signal(list, list)   # (List[Replaced], errors)
+
+    def __init__(self, groups: Optional[list] = None, upgrades: Optional[list] = None, parent=None):
+        super().__init__(parent)
+        self.groups = groups
+        self.upgrades = upgrades
+
+    def run(self):
+        from dupeclean.core.best_version import plan_upgrades, replace_with_best
+
+        if self.upgrades is None:
+            def _cb(done: int, total: int):
+                self.progress.emit(f"Reading image sizes ({done:,}/{total:,})...", done, total)
+
+            try:
+                cache = CacheManager()
+            except Exception:
+                cache = None
+            try:
+                plan = plan_upgrades(self.groups or [], cache, _cb, self.isInterruptionRequested)
+            except Exception:
+                plan = None
+            self.planned.emit(plan)
+            return
+
+        def _cb2(done: int, total: int):
+            self.progress.emit(f"Replacing with the best version ({done:,}/{total:,})...", done, total)
+
+        done, errors = replace_with_best(self.upgrades, self.isInterruptionRequested, _cb2)
+        if done:
+            try:
+                CacheManager().copy_rows_for_replaced(
+                    [(r.old_path, r.new_path, r.best_path, r.size, r.mtime) for r in done]
+                )
+            except Exception:
+                pass  # the next scan reads these files again
+        self.replaced.emit(done, errors)
+
+
 class RenameApplyWorker(QThread):
     """
     Rename files for the Rename tool (or undo the last rename), then move their cache rows to the new

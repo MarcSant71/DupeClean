@@ -25,12 +25,20 @@ from dupeclean.core.models import DuplicateGroup, FileRecord
 from dupeclean.core.neural_backbone import NEURAL_INPUT_SIZE as THUMB_DECODE_SIZE  # noqa: E402
 VERIFY_SIZE = 64
 THUMB_BYTES = VERIFY_SIZE * VERIFY_SIZE * 3
-# Calibrated on real JPG/PNG re-encodes and copies (>= 51 dB, max pixel diff <= 2) vs different shots of
+# Main rule. Calibrated on real JPG/PNG re-encodes and copies (>= 51 dB, max pixel diff <= 2) vs different shots of
 # the same session (pixel diff >= 22): PNG, JPEG q60 and 1/2-1/4 downscaled copies pass; a 1-2% crop,
 # a small local edit (pixel diff >= 13) or a +3 brightness shift (~39 dB) do not. These are the same
 # limits the former 256 px / 4x4-block comparison used: both agreed on all 722 calibration pairs.
 MIN_PSNR_DB = 42.0
 MAX_PIXEL_DIFF = 8.0
+# Noisy photos (dark, high ISO) saved at very different JPEG qualities differ more than that, but only by
+# random noise: measured 39.1-46.2 dB, max pixel diff 6.0-8.7, color shift <= 1.7 on 10 such pairs. They
+# still count as identical when no pixel moves more than 10 (a local edit moves >= 94, a 0.5% crop >= 54)
+# and the average color barely moves. Both rules reject an average shift of any channel above
+# MAX_MEAN_SHIFT: +3 brightness or +3 red moves it by ~3.0, those noisy pairs by <= 1.7.
+NOISE_MIN_PSNR_DB = 38.0
+NOISE_MAX_PIXEL_DIFF = 10.0
+MAX_MEAN_SHIFT = 2.5
 _IDENTICAL_SIM = 0.9999  # what the results table already shows as "100.0%"
 # Clustering threshold the UI sends for the 100% slider position (whole percents, half-step tolerance)
 IDENTICAL_ONLY_THRESHOLD = 0.995
@@ -60,11 +68,19 @@ def _as_array(thumb: bytes) -> np.ndarray:
 
 def thumbs_identical(a: np.ndarray, b: np.ndarray) -> bool:
     """True when two VERIFY_SIZE RGB thumbnails differ only by compression/resampling noise."""
-    diff = np.abs(a - b)
-    mse = float((diff * diff).mean())
-    if mse > 0.0 and 10.0 * np.log10(255.0 * 255.0 / mse) < MIN_PSNR_DB:
+    signed = a - b
+    # An overall brightness or color change is an edit, however clean (a +3 shift of one channel
+    # alone keeps 43 dB and a max pixel diff of 1, so it passed the two checks below on its own)
+    if float(np.abs(signed.mean(axis=(0, 1))).max()) > MAX_MEAN_SHIFT:
         return False
-    return float(diff.mean(axis=2).max()) <= MAX_PIXEL_DIFF
+    diff = np.abs(signed)
+    mse = float((diff * diff).mean())
+    psnr = float("inf") if mse == 0.0 else 10.0 * np.log10(255.0 * 255.0 / mse)
+    max_diff = float(diff.mean(axis=2).max())
+    if psnr >= MIN_PSNR_DB and max_diff <= MAX_PIXEL_DIFF:
+        return True
+    # Heavier compression noise: still no local change
+    return psnr >= NOISE_MIN_PSNR_DB and max_diff <= NOISE_MAX_PIXEL_DIFF
 
 
 def _identical_clusters(thumbs: List[Optional[bytes]]) -> List[List[int]]:

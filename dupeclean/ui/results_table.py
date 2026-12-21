@@ -457,20 +457,34 @@ class ResultsModel(QAbstractTableModel):
             )
         return selected_count, selected_bytes
 
-    def rename_paths(self, new_by_old: Dict[str, Path]) -> None:
-        """Files renamed by the Rename tool keep their place in the results under their new name.
-        Keys are os.path.normcase(old path)."""
-        if not new_by_old or not self._entries:
+    def update_files(self, updates: Dict[str, Tuple[Path, Optional[int], Optional[float]]]) -> None:
+        """
+        Files changed on disk keep their place in the results: renamed (Rename tool) or replaced by a
+        better copy (Replace with Best Version). Keys are os.path.normcase(old path); values are
+        (new path, new size or None, new mtime or None). An updated file is unchecked.
+        """
+        if not updates or not self._entries:
             return
         changed = []
         for entry in self._entries:
             hit = False
-            for rec in entry.files:
-                new = new_by_old.get(os.path.normcase(str(rec.path)))
-                if new is not None:
-                    rec.path = new
-                    rec.name = new.name
-                    hit = True
+            for idx, rec in enumerate(entry.files):
+                upd = updates.get(os.path.normcase(str(rec.path)))
+                if upd is None:
+                    continue
+                new, size, mtime = upd
+                if entry.checked[idx]:
+                    entry.checked[idx] = False
+                    self._selected_count -= 1
+                    self._selected_bytes -= rec.size
+                rec.path = new
+                rec.name = new.name
+                rec.ext = new.suffix.lower()
+                if size is not None:
+                    rec.size = size
+                if mtime is not None:
+                    rec.mtime = mtime
+                hit = True
             if hit:
                 changed.append(entry)
         if not changed:
@@ -479,8 +493,12 @@ class ResultsModel(QAbstractTableModel):
         try:
             for entry in changed:
                 entry.display_order = None
+                entry.header_text = _build_group_header(entry.group)
+                entry.k_reclaim = entry.group.reclaimable_bytes
+                entry.k_mtime = max((f.mtime for f in entry.files), default=0.0)
                 f0 = entry.files[0]
                 entry.k_name = (f0.name or f0.path.name or "").lower()
+                entry.k_size = f0.size
                 entry.k_path = str(f0.path).lower()
             self._rebuild_flat_index()
         finally:
@@ -1119,8 +1137,38 @@ class ResultsWidget(QWidget):
         """Show files renamed by the Rename tool under their new names."""
         if not renamed or not self.groups:
             return
-        self.model.rename_paths({os.path.normcase(old): Path(new) for old, new in renamed})
+        self.model.update_files({os.path.normcase(old): (Path(new), None, None) for old, new in renamed})
+        self._after_files_updated()
+
+    def replace_files(self, replaced: list) -> None:
+        """Show files replaced by their best version (best_version.Replaced) with their new size."""
+        if not replaced or not self.groups:
+            return
+        self.model.update_files({
+            os.path.normcase(r.old_path): (Path(r.new_path), r.size, r.mtime) for r in replaced
+        })
+        self._after_files_updated()
+
+    def _after_files_updated(self) -> None:
+        self._selected_count = self.model._selected_count
+        self._selected_bytes = self.model._selected_bytes
+        self.selection_changed.emit(self._selected_count, self._selected_bytes)
         self.file_selected.emit(None)
+
+    def select_paths(self, paths: Set[str]) -> None:
+        """Check exactly the files whose os.path.normcase(path) is in paths (Reference files never)."""
+        def _update(entry: _GroupEntry) -> Tuple[int, int]:
+            cnt = 0
+            b_sum = 0
+            for idx, rec in enumerate(entry.files):
+                on = not rec.is_reference and os.path.normcase(str(rec.path)) in paths
+                entry.checked[idx] = on
+                if on:
+                    cnt += 1
+                    b_sum += rec.size
+            return cnt, b_sum
+
+        self._run_batch_selection("Selecting... ", _update)
 
     def remove_deleted_files(self, deleted_paths: Set[Path]):
         """Remove deleted paths from the model and discard groups left with <= 1 file."""

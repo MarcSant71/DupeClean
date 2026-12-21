@@ -370,17 +370,18 @@ def get_default_cache_db_path() -> Path:
 # takes the thumbnail of a row with the same content key, so the pixel verification never reads it.
 # On update, an existing thumbnail is kept only while the file is unchanged (same size and mtime).
 _IMAGE_UPSERT_SQL = """
-    INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash, verify_thumb)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, (
+    INSERT INTO cache_images (path, size, mtime, embedding, volume_id, file_id, prefix_hash, color_v, verify_thumb)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, COALESCE(?8, (
         SELECT t.verify_thumb FROM cache_images t
         WHERE ?7 IS NOT NULL AND length(?4) > 0 AND t.prefix_hash = ?7 AND t.size = ?2
-              AND t.verify_thumb IS NOT NULL
+              AND t.verify_thumb IS NOT NULL AND t.color_v = 1
         LIMIT 1
     )))
     ON CONFLICT(path) DO UPDATE SET
         size=excluded.size,
         mtime=excluded.mtime,
         embedding=excluded.embedding,
+        color_v=1,
         volume_id=CASE WHEN excluded.volume_id != 0 THEN excluded.volume_id ELSE cache_images.volume_id END,
         file_id=CASE WHEN excluded.file_id != 0 THEN excluded.file_id ELSE cache_images.file_id END,
         prefix_hash=COALESCE(excluded.prefix_hash, cache_images.prefix_hash),
@@ -388,6 +389,11 @@ _IMAGE_UPSERT_SQL = """
             WHEN excluded.verify_thumb IS NOT NULL THEN excluded.verify_thumb
             WHEN excluded.size = cache_images.size AND abs(excluded.mtime - cache_images.mtime) < 0.001
                 THEN cache_images.verify_thumb
+            ELSE NULL
+        END,
+        image_info=CASE
+            WHEN excluded.size = cache_images.size AND abs(excluded.mtime - cache_images.mtime) < 0.001
+                THEN cache_images.image_info
             ELSE NULL
         END;
 """
@@ -1038,6 +1044,7 @@ class CacheManager:
         expected_bytes: Optional[int] = None,
         progress_callback: Optional[Callable[[str, int, int], None]] = None,
         stop_check: Optional[Callable[[], bool]] = None,
+        color_unchecked: Optional[Set[str]] = None,
     ) -> Tuple[
         Dict[str, bytes],
         Dict[Tuple[int, int], Tuple[str, int, float, bytes, Optional[str]]],
@@ -1052,6 +1059,8 @@ class CacheManager:
            lookup indexes ONLY for sizes present in L1 misses — with ZERO per-file os.stat()
            and ZERO file open() calls during Stage 2.
         L2 and L3 checks then execute inline inside Stage 3's single open handle per file.
+        color_unchecked (optional) receives the L1 hits cached before color management (color_v = 0):
+        the caller checks their header. Such rows never feed the L2/L3 indexes.
         """
         l1_results: Dict[str, bytes] = {}
         l2_index: Dict[Tuple[int, int], Tuple[str, int, float, bytes, Optional[str]]] = {}
@@ -1079,17 +1088,21 @@ class CacheManager:
                 placeholders = ",".join("?" for _ in chunk)
                 paths = [str(r.path) for r in chunk]
                 cursor = conn.execute(
-                    f"SELECT path, size, mtime, embedding, volume_id, file_id, prefix_hash FROM cache_images WHERE path IN ({placeholders})",
+                    f"SELECT path, size, mtime, embedding, volume_id, file_id, prefix_hash, color_v "
+                    f"FROM cache_images WHERE path IN ({placeholders})",
                     paths,
                 )
                 record_map = {str(r.path): r for r in chunk}
-                for c_path, c_size, c_mtime, emb_blob, c_vol_id, c_f_id, c_prefix in cursor.fetchall():
+                for c_path, c_size, c_mtime, emb_blob, c_vol_id, c_f_id, c_prefix, c_color in cursor.fetchall():
                     rec = record_map.get(c_path)
                     if rec and rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
                         is_tombstone = len(emb_blob) == 0
                         if is_tombstone or expected_bytes is None or len(emb_blob) == expected_bytes:
                             l1_results[c_path] = emb_blob
-                            if c_prefix:
+                            unchecked = not is_tombstone and not c_color
+                            if unchecked and color_unchecked is not None:
+                                color_unchecked.add(c_path)
+                            if c_prefix and not unchecked:
                                 rec.prefix_hash = c_prefix
                                 l3_index.setdefault((c_size, c_prefix), (c_path, emb_blob))
                                 l3_known_sizes.add(c_size)
@@ -1148,7 +1161,7 @@ class CacheManager:
                     placeholders = ",".join("?" for _ in chunk_s)
                     cursor = conn.execute(
                         f"SELECT path, size, mtime, volume_id, file_id, prefix_hash, embedding "
-                        f"FROM cache_images WHERE size IN ({placeholders});",
+                        f"FROM cache_images WHERE size IN ({placeholders}) AND (color_v = 1 OR length(embedding) = 0);",
                         chunk_s,
                     )
                     for c_path, c_size, c_mtime, c_vol_id, c_f_id, c_prefix, emb_blob in cursor.fetchall():
@@ -1227,7 +1240,7 @@ class CacheManager:
                 for (size, prefix), paths in borrow.items():
                     row = conn.execute(
                         "SELECT verify_thumb FROM cache_images WHERE prefix_hash = ? AND size = ? "
-                        "AND verify_thumb IS NOT NULL LIMIT 1;",
+                        "AND verify_thumb IS NOT NULL AND color_v = 1 LIMIT 1;",
                         (prefix, size),
                     ).fetchone()
                     if row:
@@ -1247,6 +1260,78 @@ class CacheManager:
                 "UPDATE cache_images SET verify_thumb = ? WHERE path = ? AND size = ? AND abs(mtime - ?) < 0.001;",
                 [(t, p, sz, mt) for p, sz, mt, t in entries],
             )
+
+    def mark_color_checked(self, records: Sequence[FileRecord]) -> None:
+        """Rows of images whose header shows no profile to convert: their cached data is already sRGB."""
+        if not records:
+            return
+        with self._get_connection() as conn:
+            conn.executemany(
+                "UPDATE cache_images SET color_v = 1 WHERE path = ? AND size = ? AND abs(mtime - ?) < 0.001;",
+                [(str(r.path), r.size, r.mtime) for r in records],
+            )
+
+    def get_image_infos(self, records: List[FileRecord]) -> Dict[str, str]:
+        """{path: image_info} for records whose cache row is current (same size and mtime). Zero file I/O."""
+        out: Dict[str, str] = {}
+        chunk_size = 900
+        with self._get_connection() as conn:
+            for i in range(0, len(records), chunk_size):
+                chunk = records[i:i + chunk_size]
+                rec_map = {str(r.path): r for r in chunk}
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"SELECT path, size, mtime, image_info FROM cache_images "
+                    f"WHERE path IN ({placeholders}) AND image_info IS NOT NULL",
+                    list(rec_map),
+                )
+                for c_path, c_size, c_mtime, info in cur.fetchall():
+                    rec = rec_map.get(c_path)
+                    if rec is not None and rec.size == c_size and abs(rec.mtime - c_mtime) < 0.001:
+                        out[c_path] = info
+        return out
+
+    def save_image_infos(self, entries: List[Tuple[str, int, float, str]]) -> None:
+        """Store (path, size, mtime, image_info) on existing cache rows that still describe the same file."""
+        if not entries:
+            return
+        with self._get_connection() as conn:
+            conn.executemany(
+                "UPDATE cache_images SET image_info = ? WHERE path = ? AND size = ? AND abs(mtime - ?) < 0.001;",
+                [(info, p, sz, mt) for p, sz, mt, info in entries],
+            )
+
+    def copy_rows_for_replaced(self, replaced: Sequence[Tuple[str, str, str, int, float]]) -> None:
+        """
+        Replace with Best Version: (old path, new path, best path, size, mtime). The new file is a byte copy
+        of the best one, so its rows are the best file's rows under the new path, size and mtime: the next
+        scan reads nothing. The old path's rows go away (that file is in the Recycle Bin).
+        """
+        if not replaced:
+            return
+        with self._get_connection() as conn:
+            for old, new, best, size, mtime in replaced:
+                vol_id, f_id = 0, 0
+                try:
+                    st = os.stat(new, follow_symlinks=False)
+                    vol_id = normalize_volume_id(getattr(st, "st_dev", 0))
+                    f_id = normalize_file_id(getattr(st, "st_ino", 0))
+                except OSError:
+                    pass
+                for table in self._ALL_CACHE_TABLES:
+                    conn.execute(f"DELETE FROM {table} WHERE path = ?;", (old,))
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache_exact (path, size, mtime, prefix_hash, full_hash, volume_id, file_id) "
+                    "SELECT ?, ?, ?, prefix_hash, full_hash, ?, ? FROM cache_exact WHERE path = ? AND size = ?;",
+                    (new, size, mtime, vol_id, f_id, best, size),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache_images (path, size, mtime, volume_id, file_id, prefix_hash, "
+                    "image_info, color_v, embedding, verify_thumb) "
+                    "SELECT ?, ?, ?, ?, ?, prefix_hash, image_info, color_v, embedding, verify_thumb FROM cache_images "
+                    "WHERE path = ? AND size = ?;",
+                    (new, size, mtime, vol_id, f_id, best, size),
+                )
 
     # -------------------------------------------------------------------------
     # 3. Cache for VIDEOS Mode (Duration + FP16 Composite Embeddings)

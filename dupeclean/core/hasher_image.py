@@ -139,6 +139,8 @@ def _decode_heif_thumbnail(stream, target_size: int) -> Optional[np.ndarray]:
             return None
         resampling = Image.Resampling.BILINEAR if target_size > IMG_SIZE else Image.Resampling.HAMMING
         rgb = _to_opaque_rgb(best.to_pillow()).resize((target_size, target_size), resampling)
+        # The thumbnail is stored in the primary image's color space (Display P3 on iPhones)
+        rgb = _to_srgb(rgb, primary.info.get("icc_profile"))
         return np.asarray(rgb, dtype=np.uint8)
     except Exception:
         try:
@@ -148,8 +150,85 @@ def _decode_heif_thumbnail(stream, target_size: int) -> Optional[np.ndarray]:
         return None
 
 
+# ----------------------------------------------------------------------------------------------
+# Color management: pixels are compared as sRGB. A photo kept in Adobe RGB or Display P3 (an embedded
+# ICC profile) and its sRGB copy look the same on screen but store different numbers; without the
+# conversion they score ~98.7% and fail the pixel-identical check.
+# ----------------------------------------------------------------------------------------------
+_SRGB_NAMES = ("srgb", "iec61966-2", "iec 61966-2")
+_COLOR_TRANSFORMS: Dict[bytes, object] = {}   # ICC profile bytes -> transform to sRGB (None: no conversion)
+_COLOR_LOCK = threading.Lock()
+
+
+def _profile_needs_conversion(icc: Optional[bytes]) -> bool:
+    """True for an embedded RGB profile other than sRGB (Adobe RGB, Display P3, ProPhoto...)."""
+    if not icc:
+        return False
+    return _srgb_transform(icc) is not None
+
+
+def _srgb_transform(icc: bytes):
+    """Cached ImageCms transform from this RGB profile to sRGB; None for sRGB, non-RGB or unreadable profiles."""
+    with _COLOR_LOCK:
+        if icc in _COLOR_TRANSFORMS:
+            return _COLOR_TRANSFORMS[icc]
+    transform = None
+    try:
+        from PIL import ImageCms
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        desc = (ImageCms.getProfileDescription(src) or "").strip().lower()
+        if src.profile.xcolor_space.strip().upper() == "RGB" and not any(n in desc for n in _SRGB_NAMES):
+            transform = ImageCms.buildTransform(
+                src, ImageCms.createProfile("sRGB"), "RGB", "RGB",
+                renderingIntent=ImageCms.Intent.PERCEPTUAL,
+            )
+    except Exception:
+        transform = None
+    with _COLOR_LOCK:
+        _COLOR_TRANSFORMS[icc] = transform
+    return transform
+
+
+def _to_srgb(rgb: Image.Image, icc: Optional[bytes]) -> Image.Image:
+    """Convert a small RGB buffer from its embedded profile to sRGB (after the resize: a few KB of work)."""
+    if not icc or rgb.mode != "RGB":
+        return rgb
+    transform = _srgb_transform(icc)
+    if transform is None:
+        return rgb
+    try:
+        from PIL import ImageCms
+        return ImageCms.applyTransform(rgb, transform)
+    except Exception:
+        return rgb
+
+
+def needs_color_conversion(path) -> Optional[bool]:
+    """
+    Header-only check for images cached before color management: True when the file embeds an RGB
+    profile other than sRGB (its cached embedding was made from unconverted pixels). Reads only the
+    header (where the profile is). None when the file cannot be read.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            f.seek(0)
+            if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
+                import pillow_heif
+                heif = pillow_heif.open_heif(f, convert_hdr_to_8bit=True)
+                icc = heif[heif.primary_index].info.get("icc_profile")
+            else:
+                with Image.open(f) as img:
+                    if img.mode not in ("RGB", "RGBA", "P", "PA"):
+                        return False  # grayscale and CMYK profiles are not converted
+                    icc = img.info.get("icc_profile")
+        return _profile_needs_conversion(icc)
+    except Exception:
+        return None
+
+
 def _decode_image_from_stream(stream, target_size: int = IMG_SIZE) -> np.ndarray:
-    """Decode with draft prescaling, anti-aliased downsampling, and fast post-resize EXIF orientation fix."""
+    """Decode with draft prescaling, anti-aliased downsampling, EXIF orientation and conversion to sRGB."""
     if _HEIF_THUMBNAIL_FAST_PATH:
         thumb_arr = _decode_heif_thumbnail(stream, target_size)
         if thumb_arr is not None:
@@ -161,9 +240,10 @@ def _decode_image_from_stream(stream, target_size: int = IMG_SIZE) -> np.ndarray
             orient = img.getexif().get(274, 1)
         except Exception:
             pass
+        icc = img.info.get("icc_profile") if img.mode in ("RGB", "RGBA", "P", "PA") else None
         # Because (target_size, target_size) is square, resizing before EXIF transpose operates on tiny buffers
         resampling = Image.Resampling.BILINEAR if target_size > IMG_SIZE else Image.Resampling.HAMMING
-        rgb = _to_opaque_rgb(img).resize((target_size, target_size), resampling)
+        rgb = _to_srgb(_to_opaque_rgb(img).resize((target_size, target_size), resampling), icc)
         op = _EXIF_TRANSPOSE_MAP.get(orient)
         if op is not None:
             rgb = rgb.transpose(op)
@@ -180,6 +260,47 @@ def _get_dct_matrix(n: int, device: str = "cuda", dtype=torch.float16) -> torch.
             scale = s0 if i == 0 else s
             matrix[i, j] = scale * math.cos((math.pi * i * (2 * j + 1)) / (2.0 * n))
     return torch.tensor(matrix, device=device, dtype=dtype)
+
+
+def _check_cached_color(
+    records: List[FileRecord],
+    cache: CacheManager,
+    progress_callback: Optional[Callable[[str, int, int], None]],
+    stop_check: Optional[Callable[[], bool]],
+) -> Optional[Set[str]]:
+    """
+    Header check of images cached before color management. Returns the paths whose cache entry must be
+    recomputed (an RGB profile other than sRGB); the others are marked checked so this runs once per
+    file. Unreadable headers are left unchecked (tried again next scan). None if stopped.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    total = len(records)
+    stale: Set[str] = set()
+    ok: List[FileRecord] = []
+    workers = max(4, min(16, os.cpu_count() or 4))
+    last = 0.0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [(r, pool.submit(needs_color_conversion, r.path)) for r in records]
+        for done, (rec, fut) in enumerate(futures, 1):
+            if stop_check and stop_check():
+                for _, f in futures:
+                    f.cancel()
+                return None
+            verdict = fut.result()
+            if verdict is True:
+                stale.add(str(rec.path))
+            elif verdict is False:
+                ok.append(rec)
+            now = time.monotonic()
+            if progress_callback and (done == total or now - last >= 0.1):
+                last = now
+                progress_callback(f"Checking color profiles of cached images ({done:,}/{total:,})...", done, total)
+            if len(ok) >= 2000:
+                cache.mark_color_checked(ok)
+                ok = []
+    cache.mark_color_checked(ok)
+    return stale
 
 
 def extract_image_embeddings(
@@ -208,14 +329,27 @@ def extract_image_embeddings(
     if progress_callback:
         progress_callback(f"Checking cache ({total:,} images, {format_size(total_bytes)})...", 0, total)
 
+    color_unchecked: Set[str] = set()
     cached_map, l2_index, l3_index, l3_known_sizes, l2_known_volumes = cache.get_image_cache_l1_and_indexes(
         records,
         expected_bytes=dim_size * 2,
         progress_callback=progress_callback,
         stop_check=stop_check,
+        color_unchecked=color_unchecked,
     )
     if stop_check and stop_check():
         return [], torch.empty((0, dim_size), device=device, dtype=dtype)
+    if color_unchecked:
+        # Cached before color management: read each header once; only images with a non-sRGB profile
+        # lose their cache entry and are decoded again below (their pixels were compared unconverted).
+        stale = _check_cached_color(
+            [r for r in records if str(r.path) in color_unchecked], cache, progress_callback, stop_check
+        )
+        if stale is None:
+            return [], torch.empty((0, dim_size), device=device, dtype=dtype)
+        for p in stale:
+            cached_map.pop(p, None)
+        color_unchecked.clear()
     cached_count = len(cached_map)
 
     valid_records: List[FileRecord] = []

@@ -649,6 +649,7 @@ class HelpDialog(QDialog):
                 <li><b>Target:</b> Photos, burst shots, resized images, recompressed JPEGs, wallpapers, and converted graphic formats.</li>
                 <li><b>Algorithm:</b> Hybrid <b>768-D embeddings</b> (DINOv2-ViT-S/14 neural features + YCbCr 2D DCT structure) compared via dense all-against-all (<i>N &times; N</i>) matrix multiplication (PyTorch CUDA FP16 or CPU FP32 fallback) for superior visual precision.</li>
                 <li><b>Similarity Slider:</b> Configurable threshold from <b>70% to 100%</b>. Detects identical photos even if resized, color-graded, or re-saved as PNG, JPEG, WEBP or HEIC (HEIC photos are decoded from their embedded thumbnail whenever it is large enough).</li>
+                <li><b>Colors as you see them:</b> photos with a color profile (Adobe RGB, iPhone Display P3, ProPhoto) are converted to sRGB before comparing, so a photo and its sRGB copy (e.g. downloaded from the web) count as identical. Images cached by older versions are not all read again: their header is checked once, and only those with such a profile are recomputed.</li>
                 <li><b>Hardware Note:</b> Runs on CPU as a universal fallback; an <b>NVIDIA RTX GPU is recommended for superior performance</b> (~350+ photos/second on a first scan; cached rescans are near-instant).</li>
             </ul>
         </div>
@@ -670,6 +671,17 @@ class HelpDialog(QDialog):
                 <li><b>What it does:</b> With one click, runs <b>Duplicate Files</b>, <b>Similar Images</b> and <b>Similar Videos</b> one after another on the <b>Folders to Scan</b>, saving every result in the cache. It can take hours on large folders, so it's a good thing to leave running (overnight, for example): afterwards, a scan in any mode reads only the files that are new or changed.</li>
                 <li><b>Fewer disk reads:</b> The folders are listed once for all three modes. Similar Images also checks identical photos at the current <b>Similarity Threshold</b>, so a later Similar Images scan at that value reads nothing from disk.</li>
                 <li><b>Unattended:</b> Your PC won't go to sleep while it runs (the screen can still turn off). It ends with a summary and the time it took; pick a mode and press <b>Scan</b> to see the duplicates. <b>Stop</b> keeps everything analyzed so far in the cache.</li>
+            </ul>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0px; color:#38bdf8;">⬆️ Replace with Best Version (Similar Images)</h3>
+            <ul>
+                <li><b>What it's for:</b> You have the same photos twice, for example an old folder and a better copy downloaded again or found on a backup disc, with different names. Instead of deleting the old folder (and losing the few files only it has), each old copy gets the better copy's content and keeps its own name, folder and dates.</li>
+                <li><b>How:</b> Scan in <b>Similar Images</b> (mark the better folder as <b>Reference</b> to keep it untouched), use <b>Select &rarr; Select Worse Versions</b>, check the list, then press <b>Replace</b>. The replaced files go to the Recycle Bin.</li>
+                <li><b>Which copy is better:</b> the one with more pixels (width &times; height). At the same size, the file at least 5% larger (less JPEG compression). With no clear winner, nothing is selected.</li>
+                <li><b>Never replaced:</b> files in Reference folders; groups that aren't 100% identical (crops, edits, watermarks); copies with another shape (aspect ratio). If the worse copy has a date taken (EXIF) and the better one doesn't, it isn't selected on its own, so the date isn't lost by accident.</li>
+                <li><b>Few disk reads:</b> the image sizes come from the file header (a few KB) and are kept in the cache; the new file's cache entries are copied from the better copy, so the next scan reads nothing again. If the better copy is another format (PNG over JPG), the file keeps its name with the new extension.</li>
             </ul>
         </div>
 

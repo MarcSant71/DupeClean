@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 10
 
 # Expected structural contract for the current executable: {table: (pk_column, {columns})}
 EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
@@ -22,7 +22,8 @@ EXPECTED_TABLES: Dict[str, Tuple[str, Set[str]]] = {
     ),
     "cache_images": (
         "path",
-        {"path", "size", "mtime", "embedding", "volume_id", "file_id", "prefix_hash", "verify_thumb"},
+        {"path", "size", "mtime", "embedding", "volume_id", "file_id", "prefix_hash", "verify_thumb", "image_info",
+         "color_v"},
     ),
     "cache_videos": (
         "path",
@@ -66,6 +67,8 @@ _ADDITIVE_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
         ("file_id", "INTEGER DEFAULT 0"),
         ("prefix_hash", "TEXT"),
         ("verify_thumb", "BLOB"),
+        ("image_info", "TEXT"),
+        ("color_v", "INTEGER DEFAULT 0"),
     ],
     "cache_videos": [
         ("volume_id", "INTEGER DEFAULT 0"),
@@ -128,6 +131,8 @@ def _create_all_tables(conn: sqlite3.Connection) -> None:
             volume_id INTEGER DEFAULT 0,
             file_id INTEGER DEFAULT 0,
             prefix_hash TEXT,
+            image_info TEXT,
+            color_v INTEGER DEFAULT 0,
             embedding BLOB NOT NULL,
             verify_thumb BLOB
         );
@@ -307,6 +312,23 @@ def _migrate_7_to_8(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM cache_videos;")
 
 
+def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
+    """
+    Add cache_images.image_info ("WxH:date flag", read from the image header) for Replace with Best
+    Version. Nothing is invalidated: a file's header is read the first time it is needed.
+    """
+    _add_missing_columns(conn)
+
+
+def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
+    """
+    Add cache_images.color_v: 1 when the row was computed from pixels converted to sRGB (embedded ICC
+    profile applied). Old rows start at 0 and are not deleted: the next scan reads only their header,
+    keeps rows of images without a non-sRGB profile (most of them) and recomputes only the others.
+    """
+    _add_missing_columns(conn)
+
+
 MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     0: _migrate_0_to_1,
     1: _migrate_1_to_2,
@@ -316,6 +338,8 @@ MIGRATIONS: Dict[int, Callable[[sqlite3.Connection], None]] = {
     5: _migrate_5_to_6,
     6: _migrate_6_to_7,
     7: _migrate_7_to_8,
+    8: _migrate_8_to_9,
+    9: _migrate_9_to_10,
 }
 
 # Tables each migration rewrites (DELETE/DROP read every page of the table): the upgrade's I/O, used to

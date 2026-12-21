@@ -144,6 +144,7 @@ class RenamePanel(QWidget):
         # After a rename: {normcase(new path): old name} and the summary to show, until a rule changes
         self._result: Optional[Dict[str, str]] = None
         self._result_text = ""
+        self._plan_current = False  # the plan matches the rules shown
         self._generation = 0
         self._workers: List[_PlanWorker] = []
         self._debounce = QTimer(self)
@@ -367,7 +368,7 @@ class RenamePanel(QWidget):
 
     def plan(self) -> List[PlanEntry]:
         """The plan shown in the grid; empty while a rule edit is still being applied."""
-        return self._plan if self.btn_rename.isEnabled() else []
+        return self._plan if self._plan_current else []
 
     def set_undo_available(self, count: int) -> None:
         self.btn_undo.setEnabled(count > 0)
@@ -380,6 +381,7 @@ class RenamePanel(QWidget):
     def _schedule_rebuild(self, *_args) -> None:
         if self._listing is not None:
             self.btn_rename.setEnabled(False)  # the grid no longer matches the rules
+            self._plan_current = False
             if self.sender() is not self.chk_only_changes:
                 self._result = None  # a rule changed: plan again from the names on disk
             self._debounce.start()
@@ -387,6 +389,7 @@ class RenamePanel(QWidget):
     def _rebuild_plan(self) -> None:
         self._debounce.stop()
         self.btn_rename.setEnabled(False)
+        self._plan_current = False
         if self._listing is None:
             return
         kind = self.kind()
@@ -434,6 +437,7 @@ class RenamePanel(QWidget):
         rows = [e for e in plan if e.status != UNCHANGED] if self.chk_only_changes.isChecked() else plan
         self.model.set_rows(rows)
         self.lbl_summary.setText(self._summary_text(plan))
+        self._plan_current = True
         self.btn_rename.setEnabled(any(e.status == RENAME for e in plan))
 
     def _summary_text(self, plan: List[PlanEntry]) -> str:
