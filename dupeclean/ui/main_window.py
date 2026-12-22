@@ -209,7 +209,7 @@ class MainWindow(QMainWindow):
         self._read_meter = ProcessReadMeter()  # real bytes read by the scan (+ video decoder children)
 
         self.setWindowIcon(self._create_app_icon())
-        self.setWindowTitle("DupeClean - GPU-Powered Duplicate File Finder")
+        self.setWindowTitle("DupeClean - GPU-Powered Duplicate Finder & File Toolkit")
         self.resize(1280, 820)
         self.setMinimumSize(900, 560)
         self._init_ui()
@@ -373,7 +373,7 @@ class MainWindow(QMainWindow):
 
         self.item_empty_dirs = QListWidgetItem("🧹 Delete Empty Folders")
         self.item_empty_dirs.setToolTip(
-            "Finds and deletes empty folders inside the Folders to Scan.\n"
+            "Finds and deletes empty folders inside the Folders to Scan, without asking.\n"
             "Excluded Folders and the folders you added are never touched."
         )
         self.item_empty_dirs.setSizeHint(QSize(230, 40))
@@ -503,7 +503,7 @@ class MainWindow(QMainWindow):
         self.act_select_worse = menu_select.addAction("Select Worse Versions", self._select_worse_versions)
         self.act_select_worse.setToolTip(
             "Similar Images: selects every copy that has a better version of the same photo in its group\n"
-            "(more pixels or, at the same size, a larger file). Use Replace to copy the better version over it."
+            "(more pixels or, with the same pixels and format, a larger file). Use Replace to copy the better version over it."
         )
         menu_select.setToolTipsVisible(True)
         menu_select.addSeparator()
@@ -1203,20 +1203,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "_close_pending", False):
             return
 
-        count = len(paths)
-        folder_word = "folder" if count == 1 else "folders"
-        message = (
-            f"Found <b>{count:,}</b> empty {folder_word} in the Folders to Scan."
-            f"<br><br>Confirm Deletion? Folders in the Excluded Folders list are never touched."
-            f"<br><br>This action cannot be undone!"
-        )
-        msg_box = self._build_confirm_dialog(title="Delete Empty Folders?", message=message)
-        if msg_box.exec() != QMessageBox.StandardButton.Yes:
-            self.lbl_status.setText(f"{count:,} empty {folder_word} found. Nothing was deleted.")
-            return
-
+        # No confirmation: the folders hold no files, and os.rmdir refuses any that got one meanwhile
         self._sync_controls_state(busy=True)
-        self._on_operation_progress("Deleting... ", 0, count)
+        self._on_operation_progress("Deleting... ", 0, len(paths))
         worker = EmptyFolderWorker([], [], to_remove=paths, parent=self)
         worker.progress.connect(self._on_empty_folder_progress)
         worker.removed.connect(self._on_empty_folders_removed)
@@ -1978,8 +1967,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "No Better Versions",
                 "No file has a clearly better version in its group.\n\n"
-                "A better version is the same photo (100% identical pixels) with more pixels or, at the "
-                "same size, a file at least 5% larger. Crops, edits and files in Reference folders are "
+                "A better version is the same photo (100% identical pixels) with more pixels or, with the "
+                "same pixels and the same format, a file at least 5% larger. Crops, edits and files in Reference folders are "
                 "never selected.",
             )
             return

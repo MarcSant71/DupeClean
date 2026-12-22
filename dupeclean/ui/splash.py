@@ -29,7 +29,7 @@ class SplashScreen(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         app_icon = QApplication.windowIcon()
         self.setWindowIcon(app_icon if not app_icon.isNull() else create_app_icon())
-        self.setFixedSize(380, 250)  # 340 x 210 card + 20 px shadow margin per side
+        self.setFixedSize(416, 250)  # 376 x 210 card + 20 px shadow margin per side
         self._init_ui()
 
     def _init_ui(self):
@@ -57,7 +57,7 @@ class SplashScreen(QWidget):
         layout = QVBoxLayout(container)
         # Measured on the rendered splash: equal space above the title and below the bar, and
         # even gaps between title, subtitle, status and bar (checked by rendering the splash and measuring pixel rows).
-        layout.setContentsMargins(34, 12, 34, 26)
+        layout.setContentsMargins(30, 12, 30, 26)
         layout.setSpacing(5)
 
         # 1. Centered title (36 px font, 56 px tall, transparent background)
@@ -68,7 +68,7 @@ class SplashScreen(QWidget):
         layout.addWidget(lbl_title)
 
         # 2. Centered subtitle (16 px font, 26 px tall)
-        lbl_sub = QLabel("GPU-Powered Duplicate File Finder")
+        lbl_sub = QLabel("GPU-Powered Duplicate Finder & File Toolkit")
         lbl_sub.setStyleSheet("font-size: 16px; color: #a1a1aa; font-weight: 500; background: transparent;")
         lbl_sub.setFixedHeight(26)
         lbl_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)

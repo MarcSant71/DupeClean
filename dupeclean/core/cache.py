@@ -9,7 +9,6 @@ import os
 import shutil
 import sqlite3
 import stat
-import sys
 import threading
 import time
 from collections import defaultdict, deque
@@ -335,10 +334,9 @@ def _migrate_legacy_db_files(src_db: Path, dst_db: Path) -> bool:
 
 def get_default_cache_db_path() -> Path:
     """Return the centralized database.sqlite path (data/ folder), migrating legacy DB files automatically."""
-    if getattr(sys, "frozen", False):
-        base_dir = Path(sys.executable).parent
-    else:
-        base_dir = Path(__file__).resolve().parent.parent.parent  # DupeClean root folder
+    from dupeclean.core.instance_lock import app_base_dir
+
+    base_dir = app_base_dir()
 
     data_dir = base_dir / "data"
     old_dupeclean_db = data_dir / "DupeClean.db"

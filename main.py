@@ -101,11 +101,37 @@ def excepthook(exc_type, exc_value, exc_tb):
 sys.excepthook = excepthook
 
 
+def claim_single_instance() -> bool:
+    """True when no other DupeClean uses this data folder; otherwise show the running one (or say so)."""
+    from dupeclean.core import instance_lock
+    outcome, computer = instance_lock.acquire_or_activate(instance_lock.app_base_dir() / "data")
+    if outcome == "acquired":
+        return True
+    if _native_splash is not None:
+        _native_splash.close()
+    if outcome == "busy":
+        app = QApplication(sys.argv)
+        app.setWindowIcon(create_app_icon())
+        apply_app_theme(app)
+        where = f" on the computer {computer}" if computer else ""
+        QMessageBox.warning(
+            None,
+            "DupeClean Is Already Running",
+            f"Another DupeClean is using this same database{where}.\n\n"
+            "Close it first, then open DupeClean again."
+        )
+    return False
+
+
 def main():
     # After an in-app update the new exe is started with --wait-pid: let the old instance exit first
     if "--wait-pid" in sys.argv:  # imported only when needed: the updater pulls in the network stack
         from dupeclean.core.updater import wait_for_pid
         wait_for_pid(sys.argv)
+
+    # Only one instance per database, before anything opens it
+    if not claim_single_instance():
+        os._exit(0)
 
     # 0. Enforce the high-performance dedicated GPU (NVIDIA RTX)
     enforce_high_performance_gpu()

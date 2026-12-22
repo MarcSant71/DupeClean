@@ -4,8 +4,13 @@ qualities), find the best copy and plan to copy it over the worse ones.
 
 Which copy is better:
 1. More pixels (width x height) wins: more resolution is more detail.
-2. Same pixels: the larger file wins (less JPEG compression), if it is at least MIN_SIZE_GAIN larger;
-   a smaller gap can be only metadata, so neither copy wins.
+2. Same pixels and same format: the larger file wins (less compression), if it is at least MIN_SIZE_GAIN
+   larger; a smaller gap can be only metadata, so neither copy wins.
+3. Same pixels, different formats: neither wins. Size says nothing there: a JPG converted from a HEIC
+   photo, or a PNG made from a JPG, is larger than its original without being better.
+
+Not detectable from the header: an enlarged photo (more pixels, no more detail) and a poor JPEG saved
+again at a higher quality (larger, no more detail) still count as better.
 
 Safety: only groups whose files are pixel-identical (100%, see pixel_verify) are used, so crops, edits
 and watermarks never count as a better version; copies with another aspect ratio (a crop or a stretch)
@@ -143,29 +148,37 @@ def _aspect(info: ImageInfo) -> float:
     return info.width / info.height
 
 
-def is_better(a: ImageInfo, a_size: int, b: ImageInfo, b_size: int) -> bool:
+def is_better(a: ImageInfo, a_size: int, b: ImageInfo, b_size: int, same_format: bool = True) -> bool:
     """True when copy a is clearly better than copy b of the same photo."""
     if a.pixels != b.pixels:
         return a.pixels > b.pixels
-    return a_size >= b_size * (1.0 + MIN_SIZE_GAIN)
+    return same_format and a_size >= b_size * (1.0 + MIN_SIZE_GAIN)
 
 
 def plan_group(group: DuplicateGroup, infos: Dict[str, ImageInfo]) -> List[Upgrade]:
-    """Upgrades in one group: every non-Reference copy clearly worse than the group's best copy."""
+    """Upgrades in one group: every non-Reference copy with a clearly better copy, and the best of those."""
     if group.similarity < IDENTICAL_SIM or len(group.files) < 2:
         return []
     known = [(rec, infos.get(str(rec.path))) for rec in group.files]
     if any(info is None for _rec, info in known):
         return []  # a copy we cannot measure might be the best one
-    best_rec, best_info = max(known, key=lambda x: (x[1].pixels, x[0].size))
     out: List[Upgrade] = []
     for rec, info in known:
-        if rec is best_rec or rec.is_reference:
+        if rec.is_reference:
             continue
-        if abs(_aspect(info) - _aspect(best_info)) > MAX_ASPECT_DIFF * _aspect(best_info):
+        fmt = _ext_key(rec.path.suffix)
+        # (pixels, same format as this copy, size): the last two only choose among equal pixels
+        better = [
+            ((c_info.pixels, same, c_rec.size), c_rec, c_info)
+            for c_rec, c_info in known
+            for same in (_ext_key(c_rec.path.suffix) == fmt,)
+            if c_rec is not rec
+            and abs(_aspect(info) - _aspect(c_info)) <= MAX_ASPECT_DIFF * _aspect(c_info)
+            and is_better(c_info, c_rec.size, info, rec.size, same)
+        ]
+        if not better:
             continue
-        if not is_better(best_info, best_rec.size, info, rec.size):
-            continue
+        _rank, best_rec, best_info = max(better, key=lambda x: x[0])
         out.append(Upgrade(rec, best_rec, info.has_date and not best_info.has_date))
     return out
 
@@ -198,7 +211,7 @@ def plan_upgrades(
 # ----------------------------------------------------------------------------------------------
 # Replacing on disk
 # ----------------------------------------------------------------------------------------------
-_SAME_EXT = {".jpeg": ".jpg", ".jpe": ".jpg", ".tiff": ".tif"}
+_SAME_EXT = {".jpeg": ".jpg", ".jpe": ".jpg", ".tiff": ".tif", ".heif": ".heic"}
 
 
 def _ext_key(ext: str) -> str:

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller Spec file for DupeClean (GPU-Accelerated Duplicate File Finder)
+# PyInstaller Spec file for DupeClean (GPU-Powered Duplicate Finder & File Toolkit)
 
 import os
 from pathlib import Path

@@ -350,7 +350,7 @@ class HelpDialog(QDialog):
         lbl_title = QLabel("DupeClean")
         lbl_title.setStyleSheet("font-size: 22px; font-weight: bold; color: #38bdf8; letter-spacing: 0.5px;")
 
-        lbl_desc = QLabel("GPU-Powered Duplicate File, Image & Video Finder")
+        lbl_desc = QLabel("GPU-Powered Duplicate Finder & File Toolkit")
         lbl_desc.setStyleSheet("font-size: 12px; color: #a1a1aa;")
 
         title_vbox.addWidget(lbl_title)
@@ -679,7 +679,8 @@ class HelpDialog(QDialog):
             <ul>
                 <li><b>What it's for:</b> You have the same photos twice, for example an old folder and a better copy downloaded again or found on a backup disc, with different names. Instead of deleting the old folder (and losing the few files only it has), each old copy gets the better copy's content and keeps its own name, folder and dates.</li>
                 <li><b>How:</b> Scan in <b>Similar Images</b> (mark the better folder as <b>Reference</b> to keep it untouched), use <b>Select &rarr; Select Worse Versions</b>, check the list, then press <b>Replace</b>. The replaced files go to the Recycle Bin.</li>
-                <li><b>Which copy is better:</b> the one with more pixels (width &times; height). At the same size, the file at least 5% larger (less JPEG compression). With no clear winner, nothing is selected.</li>
+                <li><b>Which copy is better:</b> the one with more pixels (width &times; height). With the same pixels and the same format, the file at least 5% larger (less compression). With the same pixels in different formats (HEIC and JPG, for example), nothing is selected: a converted copy can be larger than the original without being better.</li>
+                <li><b>Check before replacing:</b> A larger file is a good sign, not a guarantee. A photo that was enlarged, or a poor JPG saved again at a higher quality, looks better by these numbers but has no more detail.</li>
                 <li><b>Never replaced:</b> files in Reference folders; groups that aren't 100% identical (crops, edits, watermarks); copies with another shape (aspect ratio). If the worse copy has a date taken (EXIF) and the better one doesn't, it isn't selected on its own, so the date isn't lost by accident.</li>
                 <li><b>Few disk reads:</b> the image sizes come from the file header (a few KB) and are kept in the cache; the new file's cache entries are copied from the better copy, so the next scan reads nothing again. If the better copy is another format (PNG over JPG), the file keeps its name with the new extension.</li>
             </ul>
@@ -710,7 +711,7 @@ class HelpDialog(QDialog):
         <div class="card">
             <h3 style="margin-top:0px; color:#38bdf8;">🧹 Delete Empty Folders (Tool)</h3>
             <ul>
-                <li><b>What it does:</b> Finds every folder inside the <b>Folders to Scan</b> that holds no files (only, at most, other empty folders), lists them and deletes them after you confirm.</li>
+                <li><b>What it does:</b> Finds every folder inside the <b>Folders to Scan</b> that holds no files (only, at most, other empty folders) and deletes them right away, without asking. The status bar shows how many were deleted.</li>
                 <li><b>Never touched:</b> <b>Excluded Folders</b> and everything inside them, the folders you added themselves, folder links (junctions/symlinks), Windows system folders and folders that can't be read.</li>
                 <li><b>Safe by design:</b> Folders are removed one by one, deepest first, with a call Windows refuses for any folder that isn't empty, so a file that appears after the search is never lost. Only folder listings are read, never file contents.</li>
             </ul>
@@ -805,6 +806,11 @@ class HelpDialog(QDialog):
                 to forget a drive you will never reconnect, or to force a full recomputation, use
                 <b>⋯ &rarr; Clear Cache&hellip;</b> at the right end of the top action bar; it shows how many signatures will
                 be lost before asking for confirmation. Your saved folder lists and preferences are always preserved.
+            </p>
+            <p>
+                <b>One DupeClean per database:</b> opening DupeClean again while it is running brings the open window to the
+                front, so two copies never write to the same database. Copies of DupeClean in different folders have their own
+                database and can run at the same time.
             </p>
             <p>
                 <i>Note: Clearing the cache removes all saved signatures, so the next scan on existing files will be slower
