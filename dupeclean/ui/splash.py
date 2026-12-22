@@ -17,7 +17,8 @@ from dupeclean.ui.theme import create_app_icon
 class SplashScreen(QWidget):
     """Modern dark splash screen with loading feedback."""
 
-    def __init__(self):
+    def __init__(self, phrase: str = ""):
+        """`phrase` is the loading text of this start; the native splash image is drawn without one."""
         super().__init__()
         # Window + FramelessWindowHint keeps the splash on the active Windows virtual desktop.
         # Flags such as WindowStaysOnTopHint and SplashScreen (WS_EX_TOOLWINDOW) are avoided: they make
@@ -29,10 +30,11 @@ class SplashScreen(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         app_icon = QApplication.windowIcon()
         self.setWindowIcon(app_icon if not app_icon.isNull() else create_app_icon())
+        self._phrase = phrase
         self.setFixedSize(416, 250)  # 376 x 210 card + 20 px shadow margin per side
-        self._init_ui()
+        self._init_ui(phrase)
 
-    def _init_ui(self):
+    def _init_ui(self, phrase: str):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(20, 20, 20, 20)
 
@@ -75,7 +77,7 @@ class SplashScreen(QWidget):
         layout.addWidget(lbl_sub)
 
         # 3. Centered status text (16 px font, 28 px tall)
-        self.lbl_status = QLabel("Warming up...")
+        self.lbl_status = QLabel(phrase)
         self.lbl_status.setStyleSheet("color: #e4e4e7; font-size: 16px; background: transparent;")
         self.lbl_status.setFixedHeight(28)
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -137,13 +139,12 @@ class SplashScreen(QWidget):
         if message:
             self.lbl_status.setText(message)
 
-    def resume_animation(self, value: int, message: Optional[str] = None):
-        """Leave exact mode and continue the regular smooth loading animation from value."""
+    def resume_animation(self, value: int):
+        """Leave exact mode: back to the loading phrase and the regular smooth animation, from value."""
         self._exact = False
         self._current_float_val = self._target_val = float(value)
         self.progress.setValue(int(value))
-        if message:
-            self.lbl_status.setText(message)
+        self.lbl_status.setText(self._phrase)
 
     def _step_animation(self):
         if getattr(self, "_exact", False):

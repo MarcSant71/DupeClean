@@ -2,6 +2,10 @@
 
 Every release, newest first. The release page on GitHub shows only the latest changes.
 
+### What's New in v2.4.0
+- **Drag folders between Folders to Scan and Excluded Folders.** Drop a scan folder on Excluded Folders to leave it out of the scan, or drag it back, one or several at a time (Ctrl or Shift to select more). A Reference folder dragged out and back in the same session is a Reference again. Only the lists change: the folders on disk are never moved.
+- **A little humor while loading.** The splash screen shows a different playful phrase at each start. Progress messages, such as installing components or upgrading the database, stay as they were.
+
 ### What's New in v2.3.1
 - **Delete Empty Folders no longer asks for confirmation.** The folders hold no files, so one click finds and deletes them, and the status bar shows how many were deleted. Excluded Folders are still never touched, and a folder that receives a file in the meantime is kept.
 - **Select Worse Versions compares file sizes only within the same format.** With the same pixels, a JPG converted from an iPhone HEIC photo, or a PNG made from a JPG, is larger than its original without being better, and could be chosen to replace it. Now such copies are left for you to decide. More pixels still wins in any format.

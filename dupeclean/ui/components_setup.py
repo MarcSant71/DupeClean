@@ -40,7 +40,7 @@ class ComponentsInstallWorker(QThread):
 
 
 # One bar for the whole first start: download 0-60%, unpacking 60-90% (about equal times on a fast
-# connection; download takes longer on slower ones), then "Warming up..." 90-100%.
+# connection; download takes longer on slower ones), then the loading phrase 90-100%.
 DOWNLOAD_END = 60
 WARMUP_START = 90
 
@@ -80,7 +80,7 @@ class ComponentsSetup:
         """Components in place: hand the splash back to the regular loading animation. After an install
         the bar is at 90% and keeps going from there (one bar, never restarting); otherwise it starts at 5%."""
         start = WARMUP_START if getattr(self, "_installed", False) else 5
-        self.splash.resume_animation(start, "Warming up...")
+        self.splash.resume_animation(start)
         self._on_ready()
 
     def _message(self, icon, text: str, buttons) -> QMessageBox:

@@ -4,48 +4,90 @@ and Reference Folder (Ref) toggle button.
 """
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QDrag
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QGroupBox, QTableWidget,
-    QTableWidgetItem, QPushButton, QFileDialog, QHeaderView, QListWidget, QListWidgetItem
+    QTableWidgetItem, QPushButton, QFileDialog, QHeaderView, QListWidget, QListWidgetItem,
+    QAbstractItemView, QLabel
 )
 
 from dupeclean.core.models import ScanPath
 
 
-class DropTableWidget(QTableWidget):
-    """Included folders table with native Windows Explorer Drag & Drop support."""
+# Drags between the two lists carry this private type, never file URLs: dropped by mistake on Windows
+# Explorer, a drag with URLs would copy or move the real folder.
+FOLDER_ROWS_MIME = "application/x-dupeclean-folder-rows"
+# Set on an excluded folder that was a Reference folder when it was dragged there
+WAS_REFERENCE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class FolderDragMixin:
+    """Folders dropped from Windows Explorer, and rows dragged to the other folder list (`peer`)."""
+    peer = None  # the other list, set by FolderPanel
+
+    def selected_paths(self) -> List[str]:
+        raise NotImplementedError
+
+    def _enable_drag_and_drop(self):
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+
+    def _accepts(self, event) -> bool:
+        if event.mimeData().hasFormat(FOLDER_ROWS_MIME):
+            return self.peer is not None and event.source() is self.peer
+        return event.mimeData().hasUrls()
+
+    def dragEnterEvent(self, event):
+        if self._accepts(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        if not self._accepts(event):
+            event.ignore()
+            return
+        if not event.mimeData().hasFormat(FOLDER_ROWS_MIME):
+            paths = [p for p in (Path(url.toLocalFile()) for url in event.mimeData().urls()) if p.is_dir()]
+            if paths:
+                self.paths_dropped.emit(paths)
+        # Rows from the other list: accepting is enough, startDrag() there moves them once the drag has ended
+        event.acceptProposedAction()
+
+    def startDrag(self, supported_actions):
+        paths = self.selected_paths()
+        if not paths:
+            return
+        mime = QMimeData()
+        mime.setData(FOLDER_ROWS_MIME, b"1")
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        label = QLabel(paths[0] if len(paths) == 1 else f"{len(paths)} folders")
+        label.setStyleSheet("background-color: #27272a; color: #e4e4e7; border: 1px solid #38bdf8; padding: 4px 8px;")
+        drag.setPixmap(label.grab())
+        drag.setHotSpot(QPoint(-12, -12))
+        if drag.exec(Qt.DropAction.MoveAction) == Qt.DropAction.MoveAction:
+            self.rows_moved_out.emit(paths)
+
+
+class DropTableWidget(FolderDragMixin, QTableWidget):
+    """Included folders table: Explorer drops, drags to and from the excluded list, Delete-key removal."""
     paths_dropped = Signal(list)
+    rows_moved_out = Signal(list)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.setAcceptDrops(True)
-        self.setDragDropMode(QTableWidget.DragDropMode.DropOnly)
+        self._enable_drag_and_drop()
 
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event):
-        if event.mimeData().hasUrls():
-            paths = []
-            for url in event.mimeData().urls():
-                p = Path(url.toLocalFile())
-                if p.is_dir():
-                    paths.append(p)
-            if paths:
-                self.paths_dropped.emit(paths)
-            event.acceptProposedAction()
+    def selected_paths(self) -> List[str]:
+        rows = sorted({index.row() for index in self.selectedIndexes()})
+        return [self.item(row, 1).text() for row in rows if self.item(row, 1)]
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Delete:
@@ -57,37 +99,17 @@ class DropTableWidget(QTableWidget):
             super().keyPressEvent(event)
 
 
-class DeletableListWidget(QListWidget):
-    """Folder list with Drag & Drop support and Delete-key removal."""
+class DeletableListWidget(FolderDragMixin, QListWidget):
+    """Excluded folders list: Explorer drops, drags to and from the scan table, Delete-key removal."""
     paths_dropped = Signal(list)
+    rows_moved_out = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.setDragDropMode(QListWidget.DragDropMode.DropOnly)
+        self._enable_drag_and_drop()
 
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event):
-        if event.mimeData().hasUrls():
-            paths = []
-            for url in event.mimeData().urls():
-                p = Path(url.toLocalFile())
-                if p.is_dir():
-                    paths.append(p)
-            if paths:
-                self.paths_dropped.emit(paths)
-            event.acceptProposedAction()
+    def selected_paths(self) -> List[str]:
+        return [item.text() for item in sorted(self.selectedItems(), key=self.row)]
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Delete:
@@ -105,6 +127,7 @@ class FolderPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._batch = False  # several folders changing at once: reported once, at the end
         self._init_ui()
 
     def _init_ui(self):
@@ -178,6 +201,12 @@ class FolderPanel(QWidget):
         exc_layout.addLayout(btn_layout_exc)
 
         main_layout.addWidget(exc_group, stretch=1)
+
+        # Rows can be dragged from one list to the other
+        self.table_included.peer = self.list_excluded
+        self.list_excluded.peer = self.table_included
+        self.table_included.rows_moved_out.connect(self._move_to_excluded)
+        self.list_excluded.rows_moved_out.connect(self._move_to_included)
         self._update_buttons_state()
 
     def _browse_included_folder(self):
@@ -185,13 +214,57 @@ class FolderPanel(QWidget):
         if folder:
             self.add_included_path(Path(folder), is_reference=False)
 
+    @contextmanager
+    def _one_change(self):
+        """Report the changes made inside as a single one, with the final list (Rename lists files on each)."""
+        before = [sp.path for sp in self.get_scan_paths()]
+        self._batch = True
+        try:
+            yield
+        finally:
+            self._batch = False
+            after = [sp.path for sp in self.get_scan_paths()]
+            if len(after) < len(before):
+                self._on_included_rows_removed()
+            elif after != before:
+                self._on_included_rows_inserted()
+
     def _add_multiple_included_paths(self, paths: List[Path]):
-        for p in paths:
-            self.add_included_path(p, is_reference=False)
+        with self._one_change():
+            for p in paths:
+                self.add_included_path(p, is_reference=False)
 
     def _add_multiple_excluded_paths(self, paths: List[Path]):
         for p in paths:
             self.add_excluded_path(p)
+
+    def _move_to_excluded(self, paths: List[str]):
+        """Move folders from Folders to Scan to Excluded Folders, remembering which were Reference."""
+        moving = {p.lower() for p in paths}
+        refs = {str(sp.path).lower() for sp in self.get_scan_paths() if sp.is_reference}
+        for p in paths:
+            self.add_excluded_path(Path(p))
+        for idx in range(self.list_excluded.count()):
+            item = self.list_excluded.item(idx)
+            if item.text().lower() in moving:
+                item.setData(WAS_REFERENCE_ROLE, item.text().lower() in refs)
+        with self._one_change():
+            for row in reversed(range(self.table_included.rowCount())):
+                if self.table_included.item(row, 1).text().lower() in moving:
+                    self.table_included.removeRow(row)
+
+    def _move_to_included(self, paths: List[str]):
+        """Move folders from Excluded Folders to Folders to Scan; a former Reference folder is one again."""
+        moving = {p.lower() for p in paths}
+        refs = set()
+        for idx in reversed(range(self.list_excluded.count())):
+            if self.list_excluded.item(idx).text().lower() in moving:
+                item = self.list_excluded.takeItem(idx)
+                if item.data(WAS_REFERENCE_ROLE):
+                    refs.add(item.text().lower())
+        with self._one_change():
+            for p in paths:
+                self.add_included_path(Path(p), is_reference=p.lower() in refs)
 
     def add_included_path(self, path: Path, is_reference: bool = False):
         path_str = os.path.normpath(str(path))
@@ -323,10 +396,14 @@ class FolderPanel(QWidget):
         self.btn_clear_exc.setEnabled(has_exc)
 
     def _on_included_rows_inserted(self, *args):
+        if self._batch:
+            return
         self._update_buttons_state()
         self.folders_changed.emit(self.table_included.rowCount())
 
     def _on_included_rows_removed(self, *args):
+        if self._batch:
+            return
         self._update_buttons_state()
         count = self.table_included.rowCount()
         self.folders_changed.emit(count)

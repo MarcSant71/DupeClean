@@ -787,6 +787,11 @@ class HelpDialog(QDialog):
             <p>
                 Drag folders directly from <b>Windows File Explorer</b> into the <b>Folders to Scan</b> or <b>Excluded Folders</b> tables.
             </p>
+            <p>
+                Folders can also be dragged <b>from one table to the other</b>: for example, drop a scan folder on <b>Excluded Folders</b> to
+                leave it out, and drag it back later. Hold <b>Ctrl</b> or <b>Shift</b> while clicking to select and drag several.
+                Only the lists change; the folders on disk are never moved.
+            </p>
         </div>
 
         <div class="card">

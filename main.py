@@ -20,7 +20,9 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
 from dupeclean.core.hardware import enforce_high_performance_gpu
 from dupeclean.ui.theme import apply_app_theme, create_app_icon
+from dupeclean.core.instance_lock import app_base_dir
 from dupeclean.ui.splash import SplashScreen
+from dupeclean.ui.splash_phrases import pick_phrase
 
 
 class HardwareInitWorker(QThread):
@@ -32,11 +34,11 @@ class HardwareInitWorker(QThread):
 
     def run(self):
         try:
-            self.progress_update.emit(25, "Warming up...")
+            self.progress_update.emit(25, "")
             from dupeclean.core.hardware import check_gpu_compatibility
             is_compatible, error_msg, gpu_info = check_gpu_compatibility()
 
-            self.progress_update.emit(55, "Warming up...")
+            self.progress_update.emit(55, "")
             if gpu_info.get("has_cuda", False):
                 import torch
                 if torch.cuda.is_available():
@@ -46,7 +48,7 @@ class HardwareInitWorker(QThread):
                 self.finished_init.emit(False, error_msg, gpu_info, ("skipped", None))
                 return
 
-            self.progress_update.emit(80, "Warming up...")
+            self.progress_update.emit(80, "")
             from dupeclean.core.cache import CacheManager
             from dupeclean.core.db_schema import FutureSchemaError
             try:
@@ -70,7 +72,7 @@ class HardwareInitWorker(QThread):
             except Exception as db_exc:
                 db_outcome = ("error", db_exc)
 
-            self.progress_update.emit(90, "Warming up...")
+            self.progress_update.emit(90, "")
             self.finished_init.emit(True, "", gpu_info, db_outcome)
         except Exception as e:
             self.finished_init.emit(False, str(e), {}, ("skipped", None))
@@ -154,7 +156,7 @@ def main():
     apply_app_theme(app)
 
     # 1. Show the Splash Screen immediately (< 50ms) with smooth animation active
-    splash = SplashScreen()
+    splash = SplashScreen(phrase=pick_phrase(app_base_dir() / "data"))
     splash.show()
     splash.start_animation()
     if _native_splash is not None:
@@ -169,7 +171,7 @@ def main():
     def on_upgrade_progress(pct: int) -> None:
         # A schema upgrade can read GBs: show its real percentage, then resume the normal animation
         if pct < 0:
-            splash.resume_animation(85, "Warming up...")
+            splash.resume_animation(85)
         else:
             splash.set_exact_progress(pct, f"Upgrading database... {pct}%")
 
@@ -229,7 +231,7 @@ def main():
             app.exit(1)
             return
 
-        splash.set_target_progress(95, "Warming up...")
+        splash.set_target_progress(95)
         app.processEvents()
 
         # 3. Main UI Initialization
