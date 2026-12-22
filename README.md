@@ -2,14 +2,14 @@
 
 **GPU-Powered Duplicate Finder & File Toolkit**
 
-[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.3.1)](https://github.com/MarcSant71/DupeClean/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/MarcSant71/DupeClean?color=007acc&logo=github&v=2.4.0)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-blue?logo=windows)](https://github.com/MarcSant71/DupeClean/releases/latest)
 [![Compute](https://img.shields.io/badge/NVIDIA-RTX%20Accelerated%20%2B%20CPU%20Fallback-76b900?logo=nvidia)](https://github.com/MarcSant71/DupeClean/releases/latest)
 
 High-precision duplicate file, image, and video finder featuring **universal CPU fallback** and full hardware acceleration on **NVIDIA GeForce RTX (30, 40, and 50 Series)** GPUs. DupeClean compares hybrid visual embeddings — **DINOv2-ViT-S/14** neural features plus **YCbCr 2D DCT** structure (**768-D** for images / **3,840-D** for videos) — via dense all-against-all (**N × N**) matrix multiplication for superior matching quality — and while all scan modes run on any CPU, **an NVIDIA RTX GPU is recommended for superior performance**.
 
 > 📦 **Portable Release (No Python Installation Required):**  
-> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.3.1-windows-lite.zip`** (~144 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.3.1-windows-full.7z`** (~1.55 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
+> From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download **`DupeClean-v2.4.0-windows-lite.zip`** (~144 MB, recommended: on first start it downloads only the AI components your PC needs) or **`DupeClean-v2.4.0-windows-full.7z`** (~1.55 GB, everything included, works offline). Extract it and run `DupeClean.exe`.
 
 <p align="center">
   <img src="assets/dupeclean_main_screenshot.png" alt="DupeClean GPU Duplicate Finder Interface" width="100%">
@@ -41,7 +41,7 @@ Most popular deduplicators (Czkawka, dupeGuru, Duplicate Cleaner, etc.) rely on 
 * **Reference Folder Protection (`Ref`):** Designate any master/backup folder as a **Reference**. DupeClean matches duplicate files against it, while ensuring reference files are strictly locked and never marked for deletion. While any folder is marked `Ref`, only groups that include a reference file are listed: duplicates found only among the other folders, or only *inside* a reference folder, are not shown (uncheck `Ref` to review them). These scans also skip the reads and comparisons that could only find hidden groups, so they run faster. Directory junctions/symlinks are never followed so a file is never counted or listed twice.
 * **Modern Ergonomics & Usability:**
   * Clean, native Dark Theme (KISS principle).
-  * Drag & Drop folder support from Windows Explorer.
+  * Drag & Drop folder support from Windows Explorer, and between Folders to Scan and Excluded Folders.
   * Similarity threshold slider (70% to 100%) for perceptual image and video matching.
   * Safe file deletion via the Windows Recycle Bin (`Send2Trash`).
   * **Full Scan** tool: runs Duplicate Files, Similar Images and Similar Videos one after another with one click, listing the folders only once, so every file is analyzed and cached (for example overnight) and later scans in any mode read only new or changed files. Windows is kept from sleeping while it runs.
@@ -193,8 +193,8 @@ To keep the download small, the AI components come separately and only the ones 
 For 99% of users, **no installation, no Python, and no command line setup is required**:
 
 1. From the [latest release](https://github.com/MarcSant71/DupeClean/releases/latest), download one of the two packages:
-   * **`DupeClean-v2.3.1-windows-lite.zip`** (~144 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
-   * **`DupeClean-v2.3.1-windows-full.7z`** (~1.55 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-Zip.org/) or WinRAR.
+   * **`DupeClean-v2.4.0-windows-lite.zip`** (~144 MB, recommended). Extract it with Windows itself (right-click → *Extract All*). On first start DupeClean detects your GPU and downloads its AI components once (internet needed only this time): about 1.4 GB with an NVIDIA RTX GPU, about 60 MB without one. They are saved inside the DupeClean folder. If you add an NVIDIA RTX GPU later, DupeClean notices it when it opens and offers its GPU components.
+   * **`DupeClean-v2.4.0-windows-full.7z`** (~1.55 GB). Everything included, nothing downloaded later: for offline PCs. Extract it with [7-Zip](https://www.7-Zip.org/) or WinRAR.
 2. Launch **`DupeClean.exe`**. No Python, CUDA Toolkit or installer is needed.
 
 The other files on the release page (`…-update-only.zip`, `update.json`) are used by DupeClean's in-app updater; you don't need to download them.
